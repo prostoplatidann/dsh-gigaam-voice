@@ -157,8 +157,10 @@ window.__ModuleLoader__.load({
         this.samples = new Float32Array(512);
         this.chunks = [];
         this.silenceMs = 0;
+        this.speaking = false;
         this.busy = false;
         this.aborted = false;
+        this.level = 0;
       }
 
       async start() {
@@ -173,17 +175,19 @@ window.__ModuleLoader__.load({
         this.analyser = this.context.createAnalyser();
         this.analyser.fftSize = 512;
         this.context.createMediaStreamSource(this.stream).connect(this.analyser);
-        this.startPhrase();
+        this.beginPhrase();
         this.timer = setInterval(() => { this.monitor(); }, 100);
       }
 
-      startPhrase() {
-        if (typeof MediaRecorder === 'undefined' || this.aborted) return;
+      /** Start one phrase recorder; a timeslice keeps chunks arriving even if it never stops. */
+      beginPhrase() {
+        if (typeof MediaRecorder === 'undefined' || this.aborted || !this.stream) return;
         this.chunks = [];
         this.silenceMs = 0;
+        this.speaking = false;
         const recorder = new MediaRecorder(this.stream);
-        recorder.ondataavailable = (event) => { if (event.data.size > 0) this.chunks.push(event.data); };
-        recorder.start();
+        recorder.ondataavailable = (event) => { if (event.data && event.data.size > 0) this.chunks.push(event.data); };
+        recorder.start(250);
         this.recorder = recorder;
       }
 
@@ -195,47 +199,74 @@ window.__ModuleLoader__.load({
         return Math.sqrt(sum / this.samples.length);
       }
 
+      /** Cut a phrase only after real speech is followed by a pause. */
       monitor() {
         if (this.aborted || this.busy) return;
-        if (this.amplitude() < 0.012) this.silenceMs += 100; else this.silenceMs = 0;
-        if (this.silenceMs >= this.prefs.get().minPauseMs && this.recorder && this.recorder.state === 'recording') {
-          void this.finishPhrase();
+        const level = this.amplitude();
+        this.level = level;
+        if (level > 0.01) {
+          this.speaking = true;
+          this.silenceMs = 0;
+          return;
         }
+        if (!this.speaking) return;
+        this.silenceMs += 100;
+        if (this.silenceMs >= this.prefs.get().minPauseMs) void this.cutPhrase();
       }
 
-      async finishPhrase() {
+      /** Stop the current recorder and transcribe what it captured. */
+      async cutPhrase() {
+        if (this.busy || this.aborted) return;
         const recorder = this.recorder;
-        if (!recorder || recorder.state !== 'recording') return;
+        if (!recorder) return;
         this.busy = true;
         const chunks = this.chunks;
         this.chunks = [];
+        this.recorder = undefined;
+        this.speaking = false;
+        this.silenceMs = 0;
         await new Promise((resolve) => {
           recorder.onstop = () => { resolve(); };
           try { recorder.stop(); } catch { resolve(); }
         });
-        this.recorder = undefined;
-        if (this.aborted) { this.busy = false; return; }
-        this.startPhrase();
-        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
-        if (blob.size < 2000) { this.busy = false; return; }
+        if (!this.aborted) this.beginPhrase();
+        await this.transcribeChunks(chunks, recorder.mimeType);
+        this.busy = false;
+      }
+
+      /** Convert captured chunks to text and hand the phrase to the caller. */
+      async transcribeChunks(chunks, mimeType) {
+        if (!chunks || chunks.length === 0) { this.onStatus('listening'); return; }
+        const blob = new Blob(chunks, { type: mimeType || 'audio/webm' });
+        if (blob.size < 400) { this.onStatus('listening'); return; }
         try {
           this.onStatus('transcribing');
           const wave = await toWave(blob);
-          if (this.aborted) { this.busy = false; return; }
           const raw = await this.transcribe(wave);
-          if (this.aborted) { this.busy = false; return; }
           const phrase = formatPhrase(raw, this.prefs.get().punctuation);
           if (phrase !== '') this.onPhrase(phrase);
           this.onStatus('listening');
         } catch (error) {
-          if (!this.aborted) this.onStatus('error:' + (error && error.message ? error.message : String(error)));
-        } finally { this.busy = false; }
+          this.onStatus('error:' + (error && error.message ? error.message : String(error)));
+        }
       }
 
+      /** Finish capture and transcribe the last phrase, even without a detected pause. */
       async stop() {
+        clearInterval(this.timer);
+        this.timer = undefined;
         const recorder = this.recorder;
-        if (recorder && recorder.state === 'recording') await this.finishPhrase();
+        const chunks = this.chunks;
+        this.recorder = undefined;
+        this.chunks = [];
+        if (recorder) {
+          await new Promise((resolve) => {
+            recorder.onstop = () => { resolve(); };
+            try { recorder.stop(); } catch { resolve(); }
+          });
+        }
         this.release();
+        await this.transcribeChunks(chunks, recorder && recorder.mimeType);
       }
 
       release() {
@@ -299,19 +330,49 @@ window.__ModuleLoader__.load({
 
     const controller = { toggle: () => {}, stop: () => {}, send: async () => {}, mounted: false };
 
+    /** Physical-key code for one binding token, so layout never changes the match. */
+    function tokenToCode(token) {
+      const lower = token.toLowerCase();
+      if (lower === 'space') return 'Space';
+      if (lower === 'enter') return 'Enter';
+      if (lower === 'tab') return 'Tab';
+      if (lower === 'escape' || lower === 'esc') return 'Escape';
+      if (/^f\d{1,2}$/.test(lower)) return lower.toUpperCase();
+      if (token.length === 1) {
+        const upper = token.toUpperCase();
+        if (/[A-Z]/.test(upper)) return 'Key' + upper;
+        if (/[0-9]/.test(upper)) return 'Digit' + upper;
+        return upper;
+      }
+      return token;
+    }
+
+    /** Readable token for one physical-key code. */
+    function codeToToken(code) {
+      if (code.startsWith('Key')) return code.slice(3);
+      if (code.startsWith('Digit')) return code.slice(5);
+      if (code === 'Space') return 'Space';
+      if (code === 'Enter') return 'Enter';
+      if (code === 'Tab') return 'Tab';
+      if (code === 'Escape') return 'Esc';
+      return code;
+    }
+
     function parseHotkey(spec) {
-      const parts = String(spec || '').split('+').map((part) => part.trim().toLowerCase()).filter(Boolean);
-      const key = parts.filter((part) => !['ctrl', 'shift', 'alt', 'meta'].includes(part))[0] || 'm';
+      const parts = String(spec || '').split('+').map((part) => part.trim()).filter(Boolean);
+      const modifiers = parts.map((part) => part.toLowerCase());
+      const keyToken = parts.filter((part) => !['ctrl', 'shift', 'alt', 'meta'].includes(part.toLowerCase()))[0] || 'M';
       return {
-        ctrl: parts.includes('ctrl'), shift: parts.includes('shift'),
-        alt: parts.includes('alt'), meta: parts.includes('meta'), key,
+        ctrl: modifiers.includes('ctrl'), shift: modifiers.includes('shift'),
+        alt: modifiers.includes('alt'), meta: modifiers.includes('meta'),
+        code: tokenToCode(keyToken),
       };
     }
 
     function matchesHotkey(event, combo) {
       if (event.ctrlKey !== combo.ctrl || event.shiftKey !== combo.shift) return false;
       if (event.altKey !== combo.alt || event.metaKey !== combo.meta) return false;
-      return String(event.key || '').toLowerCase() === combo.key;
+      return event.code === combo.code;
     }
 
     function describeEvent(event) {
@@ -320,8 +381,7 @@ window.__ModuleLoader__.load({
       if (event.shiftKey) parts.push('Shift');
       if (event.altKey) parts.push('Alt');
       if (event.metaKey) parts.push('Meta');
-      const key = String(event.key || '');
-      if (!['Control', 'Shift', 'Alt', 'Meta'].includes(key)) parts.push(key.length === 1 ? key.toUpperCase() : key);
+      parts.push(codeToToken(event.code));
       return parts.join('+');
     }
 
@@ -498,7 +558,10 @@ window.__ModuleLoader__.load({
     /** Prefer the speech Remote; fall back to this plugin's own local route. */
     function createTranscriber(ctx) {
       return async (wave) => {
-        const speech = ctx.get('remote')?.speech;
+        // ctx.remote is injected by the Client assembly; ctx.get keeps the same
+        // service reachable without making activation depend on it.
+        const remote = ctx.get('remote');
+        const speech = remote && remote.speech;
         if (speech !== undefined) {
           const result = await speech.transcribe({ audioBase64: toBase64(wave), providerId: 'gigaam-local', language: 'ru' });
           if (result && result.ok === true) return String(result.value.text || '');
@@ -515,7 +578,7 @@ window.__ModuleLoader__.load({
       };
     }
 
-    const inject = ['slots', 'locale'];
+    const inject = ['slots', 'locale', 'remote'];
 
     function apply(ctx) {
       try {
