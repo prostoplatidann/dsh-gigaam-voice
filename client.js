@@ -1,6 +1,7 @@
 /**
- * Browser half of the GigaAM voice input: a live-dictation panel docked beside
- * the composer, with its own settings, next to the bundle's stock microphone.
+ * Browser half of the GigaAM voice input. A live-dictation card sits directly
+ * above the composer card, full width, so it reads as a second panel; the
+ * bundle's own microphone button keeps its canonical design and stays primary.
  */
 window.__ModuleLoader__.load({
   id: '@local/dsh-speech-to-text-gigaam',
@@ -18,37 +19,38 @@ window.__ModuleLoader__.load({
       stop: 'Закончить',
       listening: 'Слушаю…',
       transcribing: 'Распознаю…',
-      hint: 'Нажмите микрофон — текст будет появляться здесь по фразам.',
+      hint: 'Нажмите микрофон и говорите — текст появится здесь по фразам.',
       failed: 'Не удалось распознать: {message}',
-      noInsert: 'Поле ввода недоступно — текст остаётся в панели.',
+      noInsert: 'Поле ввода недоступно — текст остаётся здесь.',
       settings: 'Настройки',
-      close: 'Свернуть',
       punctuation: 'Знаки препинания',
-      hotkey: 'Ctrl+Shift+M',
-      model: 'GigaAM-v2 CTC, локально',
+      hotkey: 'Горячая клавиша Ctrl+Shift+M',
+      model: 'GigaAM-v2 CTC · локально',
+      hide: 'Свернуть',
     };
 
+    // Card chrome copied from the composer's own surface tokens.
     const CSS = [
-      '.gvDock{display:flex;flex-direction:column;gap:4px;padding:6px 2px 0;min-width:0}',
-      '.gvHead{display:flex;align-items:center;gap:8px;min-width:0}',
-      '.gvRound{width:24px;height:24px;padding:0;border:0;border-radius:50%;flex:none;display:inline-flex;',
+      '.gvCard{box-sizing:border-box;width:100%;display:flex;flex-direction:column;gap:8px;',
+      'padding:10px 12px;border:0.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-panel);',
+      'background:var(--dsw-specific-input-major);box-shadow:var(--dsw-elevation-soft)}',
+      '.gvHead{display:flex;align-items:center;gap:10px;min-width:0}',
+      '.gvRound{width:28px;height:28px;padding:0;border:0;border-radius:50%;flex:none;display:inline-flex;',
       'align-items:center;justify-content:center;background:var(--dsw-specific-selector);',
-      'color:var(--dsw-alias-label-secondary);cursor:pointer}',
+      'color:var(--dsw-alias-label-secondary);cursor:pointer;transition:background .15s ease}',
       '@media (hover:hover){.gvRound:hover{background:var(--dsw-alias-interactive-bg-hover-solid);',
       'color:var(--dsw-alias-label-primary)}}',
       '.gvRound:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:1px}',
-      '.gvLabel{font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary);white-space:nowrap;',
-      'overflow:hidden;text-overflow:ellipsis;min-width:0}',
+      '.gvTitle{font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary);white-space:nowrap}',
       '.gvGrow{flex:1;min-width:0}',
-      '.gvWave{display:block;flex:1;width:0;height:18px;min-width:24px;color:var(--dsw-alias-label-secondary)}',
-      '.gvText{font-size:12px;line-height:17px;color:var(--dsw-alias-label-primary);max-height:56px;overflow:auto;',
-      'white-space:pre-wrap;word-break:break-word;padding-left:32px}',
-      '.gvHint{font-size:12px;line-height:17px;color:var(--dsw-alias-label-tertiary);padding-left:32px}',
-      '.gvError{font-size:12px;line-height:17px;color:var(--dsw-alias-state-error-primary);padding-left:32px;',
-      'overflow-wrap:anywhere}',
-      '.gvSettings{display:flex;flex-direction:column;gap:6px;padding:6px 0 2px 32px;font-size:12px;',
+      '.gvWave{display:block;flex:1;width:0;height:22px;min-width:40px;color:var(--dsw-alias-label-secondary)}',
+      '.gvText{font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary);',
+      'max-height:132px;overflow:auto;white-space:pre-wrap;word-break:break-word}',
+      '.gvHint{font-size:12px;line-height:17px;color:var(--dsw-alias-label-tertiary)}',
+      '.gvError{font-size:12px;line-height:17px;color:var(--dsw-alias-state-error-primary);overflow-wrap:anywhere}',
+      '.gvSettings{display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding-top:2px;font-size:12px;',
       'line-height:16px;color:var(--dsw-alias-label-secondary)}',
-      '.gvSetting{display:flex;align-items:center;gap:8px;cursor:pointer}',
+      '.gvSetting{display:inline-flex;align-items:center;gap:6px;cursor:pointer}',
       '.gvSetting input{accent-color:var(--dsw-alias-state-business-primary);margin:0}',
     ].join('');
 
@@ -252,23 +254,23 @@ window.__ModuleLoader__.load({
     }
 
     function MicrophoneIcon() {
-      return h('svg', { viewBox: '0 0 24 24', width: 13, height: 13, fill: 'none', 'aria-hidden': 'true' },
-        h('rect', { x: 9.25, y: 2.75, width: 5.5, height: 10.5, rx: 2.75, stroke: 'currentColor', strokeWidth: 1.9 }),
-        h('path', { d: 'M5.75 11a6.25 6.25 0 0 0 12.5 0', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round' }),
-        h('path', { d: 'M12 17.25v3.5', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round' }));
+      return h('svg', { viewBox: '0 0 24 24', width: 15, height: 15, fill: 'none', 'aria-hidden': 'true' },
+        h('rect', { x: 9.25, y: 2.75, width: 5.5, height: 10.5, rx: 2.75, stroke: 'currentColor', strokeWidth: 1.8 }),
+        h('path', { d: 'M5.75 11a6.25 6.25 0 0 0 12.5 0', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' }),
+        h('path', { d: 'M12 17.25v3.5', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' }));
     }
 
     function StopIcon() {
-      return h('svg', { viewBox: '0 0 24 24', width: 11, height: 11, 'aria-hidden': 'true' },
+      return h('svg', { viewBox: '0 0 24 24', width: 12, height: 12, 'aria-hidden': 'true' },
         h('rect', { x: 7, y: 7, width: 10, height: 10, rx: 2, fill: 'currentColor' }));
     }
 
     const controller = { toggle: () => {}, mounted: false };
 
-    /** Live draft panel with inline settings. */
-    function DictationPanel(props) {
-      const { prefs, transcribe } = props;
-      const [revision, setRevision] = React.useState(0);
+    /** Full-width dictation card above the composer. */
+    function DictationCard(props) {
+      const { prefs, transcribe, inputActions } = props;
+      const [, setRevision] = React.useState(0);
       React.useEffect(() => prefs.subscribe(() => setRevision((value) => value + 1)), [prefs]);
       const [phase, setPhase] = React.useState('idle');
       const [text, setText] = React.useState('');
@@ -277,13 +279,12 @@ window.__ModuleLoader__.load({
       const [status, setStatus] = React.useState('listening');
       const [showSettings, setShowSettings] = React.useState(false);
       const dictation = React.useRef(undefined);
-      const actions = props.inputActions;
 
       const insert = (phrase) => {
-        if (!actions || typeof actions.insertText !== 'function') { setWarn(RU.noInsert); return; }
+        if (!inputActions || typeof inputActions.insertText !== 'function') { setWarn(RU.noInsert); return; }
         try {
-          const span = typeof actions.captureInsertion === 'function' ? actions.captureInsertion() : undefined;
-          actions.insertText(phrase, span);
+          const span = typeof inputActions.captureInsertion === 'function' ? inputActions.captureInsertion() : undefined;
+          inputActions.insertText(phrase, span);
           setWarn('');
         } catch (failure) {
           console.warn('[gigaam-voice] insertText failed:', failure);
@@ -329,25 +330,30 @@ window.__ModuleLoader__.load({
 
       if (prefs.get().visible === false) return null;
 
-      return h('div', { className: 'gvDock' },
+      const recording = phase === 'recording';
+      return h('div', { className: 'gvCard' },
         h('div', { className: 'gvHead' },
           h('button', {
             type: 'button', className: 'gvRound',
-            'aria-label': phase === 'recording' ? RU.stop : RU.start,
-            title: phase === 'recording' ? RU.stop : RU.start,
-            onClick: () => { if (dictation.current) void stop(); else void start(); },
-          }, phase === 'recording' ? h(StopIcon) : h(MicrophoneIcon)),
-          phase === 'recording' && status === 'listening'
+            'aria-label': recording ? RU.stop : RU.start,
+            title: recording ? RU.stop : RU.start,
+            onClick: () => { if (recording) void stop(); else void start(); },
+          }, recording ? h(StopIcon) : h(MicrophoneIcon)),
+          recording && status === 'listening'
             ? h(Waveform, { dictation: dictation.current })
-            : h('span', { className: 'gvLabel gvGrow' }, status === 'transcribing' ? RU.transcribing : RU.title),
+            : h('span', { className: 'gvTitle gvGrow' }, status === 'transcribing' ? RU.transcribing : RU.title),
           h('button', {
             type: 'button', className: 'gvRound', 'aria-label': RU.settings, title: RU.settings,
             onClick: () => { setShowSettings((value) => !value); },
-          }, h('svg', { viewBox: '0 0 24 24', width: 12, height: 12, fill: 'none', 'aria-hidden': 'true' },
+          }, h('svg', { viewBox: '0 0 24 24', width: 13, height: 13, fill: 'none', 'aria-hidden': 'true' },
             h('circle', { cx: 12, cy: 12, r: 3, stroke: 'currentColor', strokeWidth: 1.9 }),
-            h('path', { d: 'M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6L18 18M18 6l-1.4 1.4M7.4 16.6L6 18', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round' })))),
-        text !== '' && h('div', { className: 'gvText' }, text),
-        text === '' && error === '' && !showSettings && h('div', { className: 'gvHint' }, RU.hint),
+            h('path', { d: 'M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6L18 18M18 6l-1.4 1.4M7.4 16.6L6 18', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round' })),
+          h('button', {
+            type: 'button', className: 'gvRound', 'aria-label': RU.hide, title: RU.hide,
+            onClick: () => { prefs.set({ visible: false }); },
+          }, h('svg', { viewBox: '0 0 24 24', width: 13, height: 13, fill: 'none', 'aria-hidden': 'true' },
+            h('path', { d: 'M6 9l6 6 6-6', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round' }))))),
+        text !== '' && h('div', { className: 'gvText' }, text),        text === '' && error === '' && !showSettings && h('div', { className: 'gvHint' }, RU.hint),
         warn !== '' && h('div', { className: 'gvHint' }, warn),
         error !== '' && h('div', { className: 'gvError' }, error),
         showSettings && h('div', { className: 'gvSettings' },
@@ -357,8 +363,8 @@ window.__ModuleLoader__.load({
               onChange: (event) => { prefs.set({ punctuation: event.target.checked }); },
             }),
             RU.punctuation),
-          h('div', { className: 'gvSetting' }, RU.hotkey),
-          h('div', { className: 'gvSetting' }, RU.model)));
+          h('span', { className: 'gvSetting' }, RU.hotkey),
+          h('span', { className: 'gvSetting' }, RU.model)));
     }
 
     function toBase64(bytes) {
@@ -394,12 +400,12 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(NS, { ru: RU, en: RU }), 'gigaam-voice: dictionaries');
         const prefs = createPrefsStore();
         const transcribe = createTranscriber(ctx);
-        console.info('[gigaam-voice] panel ready (v0.6.0)');
+        console.info('[gigaam-voice] card ready (v0.7.0)');
 
-        ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
-          name: 'conversation.composer.dock', id: 'gigaam-voice', order: 10, locale: NS,
-          inject: () => ({ prefs, transcribe }),
-        }, DictationPanel));
+        ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+          name: 'conversation.input.dock', id: 'gigaam-voice', order: 10, locale: NS,
+          inject: (owner) => ({ prefs, transcribe, inputActions: owner && owner.inputActions }),
+        }, DictationCard));
 
         ctx.effect(() => {
           const onKey = (event) => {
