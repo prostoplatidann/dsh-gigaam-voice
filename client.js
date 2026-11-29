@@ -38,16 +38,16 @@ window.__ModuleLoader__.load({
       hotkeySend: 'Распознать и отправить',
     };
 
-    // Geometry copied from the composer card: the wrapper repeats InputBar's
-    // side clearance, the card repeats its width cap, radius, surface, stroke
-    // and elevation, so both cards share one left edge and one width.
+    // Geometry copied from the composer card, with literal fallbacks: this slot
+    // renders outside the card's own style scope, so an undefined custom
+    // property would otherwise collapse the width constraint.
     const CSS = [
       '.gvWrap{display:flex;justify-content:center;width:100%;box-sizing:border-box;',
-      'padding:0 var(--dsh-composer-side-clearance)}',
-      '.gvCard{box-sizing:border-box;width:100%;max-width:var(--dsh-composer-card-max-width);',
-      'display:flex;flex-direction:column;gap:10px;padding:10px 12px;border:0;',
-      'border-radius:var(--dsw-radius-panel);background:var(--dsw-specific-input-major);',
-      'box-shadow:var(--dsw-elevation-soft),inset 0 0 0 0.5px var(--dsw-alias-border-l2)}',
+      'padding:0 var(--dsh-composer-side-clearance,16px)}',
+      '.gvCard{box-sizing:border-box;width:100%;max-width:var(--dsh-composer-card-max-width,952px);',
+      'margin:0 auto;display:flex;flex-direction:column;gap:10px;padding:10px 12px;border:0;',
+      'border-radius:var(--dsw-radius-panel,12px);background:var(--dsw-specific-input-major,#2b2b2b);',
+      'box-shadow:var(--dsw-elevation-soft),inset 0 0 0 0.5px var(--dsw-alias-border-l2,rgba(255,255,255,.12))}',
       '.gvHead{display:flex;align-items:center;gap:8px;min-width:0}',
       '.gvBtn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border:0;',
       'border-radius:9999px;flex:none;background:var(--dsw-specific-selector);',
@@ -470,21 +470,23 @@ window.__ModuleLoader__.load({
           onClick: () => { void start(); },
         }, h(MicrophoneIcon), RU.start);
 
-      return h('div', { className: 'gvWrap' },
-        h('div', { className: 'gvCard' },
-          h('div', { className: 'gvHead' },
-            trigger,
-            recording && status === 'listening'
-              ? h(Waveform, { dictation: dictation.current })
-              : h('span', { className: 'gvStatus gvGrow' }, statusText),
-            h('button', {
-              type: 'button', className: 'gvIcon', title: RU.settings,
-              onClick: () => { setShowSettings((value) => !value); },
-            }, sliders)),
-          text !== '' && h('div', { className: 'gvText' }, text),
-          text === '' && error === '' && !showSettings && h('div', { className: 'gvStatus' }, RU.hint),
-          error !== '' && h('div', { className: 'gvError' }, error),
-          settingsBlock));
+      return h(React.Fragment, null,
+        h('style', { key: 'gv-style' }, CSS),
+        h('div', { className: 'gvWrap' },
+          h('div', { className: 'gvCard' },
+            h('div', { className: 'gvHead' },
+              trigger,
+              recording && status === 'listening'
+                ? h(Waveform, { dictation: dictation.current })
+                : h('span', { className: 'gvStatus gvGrow' }, statusText),
+              h('button', {
+                type: 'button', className: 'gvIcon', title: RU.settings,
+                onClick: () => { setShowSettings((value) => !value); },
+              }, sliders)),
+            text !== '' && h('div', { className: 'gvText' }, text),
+            text === '' && error === '' && !showSettings && h('div', { className: 'gvStatus' }, RU.hint),
+            error !== '' && h('div', { className: 'gvError' }, error),
+            settingsBlock)));
     }
 
     function toBase64(bytes) {
