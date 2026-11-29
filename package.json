@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-speech-to-text-gigaam",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "private": true,
-  "description": "DSH plugin: локальное распознавание русской речи GigaAM-v2 (Сбер) через sherpa-onnx: кнопка голосового ввода, живая диктовка с вставкой предложений после пауз и горячая клавиша.",
+  "description": "DSH plugin: локальное распознавание русской речи GigaAM-v2 (Сбер) через sherpa-onnx — провайдер для штатной кнопки голосового ввода плюс панель живой диктовки.",
   "license": "MIT",
   "type": "module",
   "keywords": [
@@ -11,7 +11,6 @@
     "deepseek-harness",
     "speech-to-text",
     "voice-input",
-    "dictation",
     "gigaam",
     "sber",
     "голосовой ввод"
@@ -47,8 +46,7 @@
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-renderer",
         "@deepseek-ai/dsh-client-ui-conversation",
-        "@deepseek-ai/dsh-client-ui-settings",
-        "@deepseek-ai/dsh-client-shortcuts"
+        "@deepseek-ai/dsh-client-ui-settings"
       ]
     }
   }

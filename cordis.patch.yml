@@ -1,4 +1,5 @@
-# Слой GigaAM-провайдера и его собственного микрофона.
+# Слой GigaAM-провайдера. Встроенная кнопка Voice Input остаётся штатной:
+# канонический дизайн и рабочий путь через speech Remote.
 - insert:
     - id: gigaam-local
       name: '@local/dsh-speech-to-text-gigaam'
@@ -8,12 +9,8 @@
         tokensFile: sherpa-onnx-nemo-ctc-giga-am-v2-russian-2025-04-19/tokens.txt
         threads: 3
         featureDim: 80
+        punctuation: true
 - id: speech-to-text
   name: '@deepseek-ai/dsh-experimental-speech-to-text'
   config:
     defaultProvider: gigaam-local
-# Встроенная кнопка микрофона уступает место строке GigaAM: слот одиночный,
-# а своя строка даёт живую диктовку, авто-пунктуацию и горячую клавишу.
-- id: ui-voice-input
-  name: '@deepseek-ai/dsh-experimental-client-ui-voice-input'
-  disabled: true

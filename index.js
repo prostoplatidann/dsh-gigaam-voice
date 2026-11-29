@@ -42,6 +42,26 @@ const DEFAULTS = {
   graceMs: 1000,
   maxLogBytes: 65_536,
   maxResponseBytes: 128 * 1024,
+  punctuation: true,
+}
+
+const COMMA_BEFORE = ['но ', 'а ', 'что ', 'чтобы ', 'потому что ', 'который ', 'которая ', 'которые ', 'если ', 'когда ']
+
+/**
+ * Give one recognized phrase sentence shape: a leading capital, commas before
+ * frequent conjunctions, and a closing period. The v2 CTC model emits bare
+ * lowercase text, so this runs on the Host for every consumer.
+ * @param text - raw recognizer output.
+ * @param enabled - deployment switch; false returns the text unchanged.
+ */
+function punctuate(text, enabled) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim()
+  if (!enabled || clean === '') return clean
+  let out = clean.charAt(0).toUpperCase() + clean.slice(1)
+  for (const word of COMMA_BEFORE) {
+    out = out.replace(new RegExp('(?<=[а-яёa-z0-9]) ' + word, 'gi'), (match) => ', ' + match.slice(1))
+  }
+  return /[.!?…]$/.test(out) ? out : out + '.'
 }
 
 /** Wait for a cancellable promise without losing ownership of its settlement. */
@@ -262,7 +282,7 @@ class GigaamWorker {
       if (!response.ok) throw new Error(String(value?.error ?? `GigaAM worker failed: ${response.status}`))
       bounded.throwIfAborted()
       return {
-        text: String(value.text ?? ''),
+        text: punctuate(String(value.text ?? ''), this.config.punctuation),
         audioSeconds: Number(value.audioSeconds ?? 0),
         inferenceSeconds: Number(value.inferenceSeconds ?? 0),
       }
