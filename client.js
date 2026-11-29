@@ -15,6 +15,7 @@ window.__ModuleLoader__.load({
     const DEFAULT_PREFS = {
       punctuation: false,
       minPauseMs: 700,
+      collapsed: false,
       hotkeyStart: 'Ctrl+Shift+M',
       hotkeyStop: 'Ctrl+Shift+Space',
       hotkeySend: 'Ctrl+Shift+Enter',
@@ -32,6 +33,8 @@ window.__ModuleLoader__.load({
       noInsert: 'Поле ввода недоступно — текст остаётся здесь',
       failed: 'Ошибка: {message}',
       settings: 'Настройки',
+      collapse: 'Свернуть',
+      expand: 'Развернуть',
       punctuation: 'Знаки препинания',
       hotkeyStart: 'Начать',
       hotkeyStop: 'Закончить',
@@ -48,6 +51,7 @@ window.__ModuleLoader__.load({
       'margin:0 auto;display:flex;flex-direction:column;gap:10px;padding:10px 12px;border:0;',
       'border-radius:var(--dsw-radius-panel,12px);background:var(--dsw-specific-input-major,#2b2b2b);',
       'box-shadow:var(--dsw-elevation-soft),inset 0 0 0 0.5px var(--dsw-alias-border-l2,rgba(255,255,255,.12))}',
+      '.gvCardSlim{gap:0;padding:8px 12px}',
       '.gvHead{display:flex;align-items:center;gap:8px;min-width:0}',
       '.gvBtn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border:0;',
       'border-radius:9999px;flex:none;background:var(--dsw-specific-selector);',
@@ -530,6 +534,31 @@ window.__ModuleLoader__.load({
           onClick: () => { void start(); },
         }, h(MicrophoneIcon), RU.start);
 
+      const chevron = (up) => h('svg', { viewBox: '0 0 24 24', width: 14, height: 14, fill: 'none', 'aria-hidden': 'true' },
+        h('path', {
+          d: up ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6',
+          stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round',
+        }));
+
+      // Collapsed: one slim bar in the same card stack, with the live status.
+      if (settings.collapsed === true && !recording) {
+        return h(React.Fragment, null,
+          h('style', { key: 'gv-style' }, CSS),
+          h('div', { className: 'gvWrap' },
+            h('div', { className: 'gvCard gvCardSlim' },
+              h('div', { className: 'gvHead' },
+                h('button', {
+                  type: 'button', className: 'gvBtn', title: RU.start,
+                  onMouseDown: (event) => { event.preventDefault(); },
+                  onClick: () => { void start(); },
+                }, h(MicrophoneIcon), RU.start),
+                h('span', { className: 'gvStatus gvGrow' }, text !== '' ? text : RU.idle),
+                h('button', {
+                  type: 'button', className: 'gvIcon', title: RU.expand,
+                  onClick: () => { prefs.set({ collapsed: false }); },
+                }, chevron(true))))));
+      }
+
       return h(React.Fragment, null,
         h('style', { key: 'gv-style' }, CSS),
         h('div', { className: 'gvWrap' },
@@ -542,7 +571,11 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button', className: 'gvIcon', title: RU.settings,
                 onClick: () => { setShowSettings((value) => !value); },
-              }, sliders)),
+              }, sliders),
+              h('button', {
+                type: 'button', className: 'gvIcon', title: RU.collapse,
+                onClick: () => { prefs.set({ collapsed: true }); },
+              }, chevron(false))),
             text !== '' && h('div', { className: 'gvText' }, text),
             text === '' && error === '' && !showSettings && h('div', { className: 'gvStatus' }, RU.hint),
             error !== '' && h('div', { className: 'gvError' }, error),
@@ -558,10 +591,7 @@ window.__ModuleLoader__.load({
     /** Prefer the speech Remote; fall back to this plugin's own local route. */
     function createTranscriber(ctx) {
       return async (wave) => {
-        // ctx.remote is injected by the Client assembly; ctx.get keeps the same
-        // service reachable without making activation depend on it.
-        const remote = ctx.get('remote');
-        const speech = remote && remote.speech;
+        const speech = ctx.remote && ctx.remote.speech;
         if (speech !== undefined) {
           const result = await speech.transcribe({ audioBase64: toBase64(wave), providerId: 'gigaam-local', language: 'ru' });
           if (result && result.ok === true) return String(result.value.text || '');
@@ -578,7 +608,7 @@ window.__ModuleLoader__.load({
       };
     }
 
-    const inject = ['slots', 'locale', 'remote'];
+    const inject = ['slots', 'locale', 'remote.speech'];
 
     function apply(ctx) {
       try {
