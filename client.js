@@ -14,7 +14,9 @@ window.__ModuleLoader__.load({
     const PREFS_KEY = 'dsh.gigaam-voice.prefs';
     const DEFAULT_PREFS = {
       punctuation: false,
-      minPauseMs: 700,
+      minPauseMs: 550,
+      silenceThreshold: 0.01,
+      deviceId: '',
       collapsed: false,
       wholeClip: false,
       hotkeyStart: 'Ctrl+Shift+M',
@@ -38,6 +40,10 @@ window.__ModuleLoader__.load({
       expand: 'Развернуть',
       punctuation: 'Знаки препинания',
       wholeClip: 'Весь фрагмент целиком',
+      microphone: 'Микрофон',
+      microphoneDefault: 'Системный по умолчанию',
+      pause: 'Пауза, мс',
+      threshold: 'Порог тишины',
       hotkeyStart: 'Начать',
       hotkeyStop: 'Закончить',
       hotkeySend: 'Распознать и отправить',
@@ -84,6 +90,12 @@ window.__ModuleLoader__.load({
       'border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);',
       'font:inherit;font-size:12px;text-align:center;cursor:pointer}',
       '.gvKey:focus{outline:2px solid var(--dsw-alias-label-primary);outline-offset:1px}',
+      '.gvSelect{max-width:190px;padding:3px 8px;border:0.5px solid var(--dsw-alias-border-l1);border-radius:6px;',
+      'background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer}',
+      '.gvNumber{width:74px;padding:3px 8px;border:0.5px solid var(--dsw-alias-border-l1);border-radius:6px;',
+      'background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px}',
+      '.gvRange{width:110px;accent-color:var(--dsw-alias-state-business-primary)}',
+      '.gvValue{min-width:34px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-tertiary)}',
     ].join('');
 
     function readPrefs() {
@@ -179,7 +191,14 @@ window.__ModuleLoader__.load({
       return /[.!?…]$/.test(out) ? out : out + '.';
     }
 
-    /** Continuous capture cut into phrases at pauses. */
+    /**
+     * Continuous capture cut into phrases at pauses.
+     *
+     * Recording never waits for recognition: each phrase owns its own recorder
+     * and chunk buffer, the next recorder starts immediately, and transcription
+     * runs on an ordered background queue. Speech said while an earlier phrase
+     * is still being recognized is therefore captured, not lost.
+     */
     class Dictation {
       constructor(transcribe, prefs, onPhrase, onStatus) {
         this.transcribe = transcribe;
@@ -187,40 +206,49 @@ window.__ModuleLoader__.load({
         this.onPhrase = onPhrase;
         this.onStatus = onStatus;
         this.samples = new Float32Array(512);
-        this.chunks = [];
         this.silenceMs = 0;
         this.speaking = false;
-        this.busy = false;
         this.aborted = false;
         this.level = 0;
+        this.phrase = undefined;
+        this.pending = 0;
+        this.queue = Promise.resolve();
       }
 
       async start() {
         if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
           throw new Error('navigator.mediaDevices недоступен');
         }
+        const deviceId = this.prefs.get().deviceId;
         this.stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true }, video: false,
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+          },
+          video: false,
         });
         const Context = window.AudioContext || window.webkitAudioContext;
         this.context = new Context();
         this.analyser = this.context.createAnalyser();
         this.analyser.fftSize = 512;
         this.context.createMediaStreamSource(this.stream).connect(this.analyser);
-        this.beginPhrase();
+        this.openPhrase();
         this.timer = setInterval(() => { this.monitor(); }, 100);
       }
 
-      /** Start one phrase recorder; a timeslice keeps chunks arriving even if it never stops. */
-      beginPhrase() {
+      /** Start one phrase: its own recorder and chunk buffer, independent of others. */
+      openPhrase() {
         if (typeof MediaRecorder === 'undefined' || this.aborted || !this.stream) return;
-        this.chunks = [];
+        const recorder = new MediaRecorder(this.stream);
+        const phrase = { recorder, chunks: [], mime: recorder.mimeType };
+        recorder.ondataavailable = (event) => {
+          if (event.data && event.data.size > 0) phrase.chunks.push(event.data);
+        };
+        recorder.start(250);
+        this.phrase = phrase;
         this.silenceMs = 0;
         this.speaking = false;
-        const recorder = new MediaRecorder(this.stream);
-        recorder.ondataavailable = (event) => { if (event.data && event.data.size > 0) this.chunks.push(event.data); };
-        recorder.start(250);
-        this.recorder = recorder;
       }
 
       amplitude() {
@@ -233,83 +261,95 @@ window.__ModuleLoader__.load({
 
       /** Cut a phrase only after real speech is followed by a pause. */
       monitor() {
-        if (this.aborted || this.busy) return;
+        if (this.aborted) return;
         // Whole-clip mode keeps one recorder until the user stops: the model then
         // sees the full context and returns one punctuated passage.
         if (this.prefs.get().wholeClip === true) return;
         const level = this.amplitude();
         this.level = level;
-        if (level > 0.01) {
+        const threshold = Number(this.prefs.get().silenceThreshold) || 0.01;
+        if (level > threshold) {
           this.speaking = true;
           this.silenceMs = 0;
           return;
         }
         if (!this.speaking) return;
         this.silenceMs += 100;
-        if (this.silenceMs >= this.prefs.get().minPauseMs) void this.cutPhrase();
+        if (this.silenceMs >= this.prefs.get().minPauseMs) this.cutPhrase();
       }
 
-      /** Stop the current recorder and transcribe what it captured. */
-      async cutPhrase() {
-        if (this.busy || this.aborted) return;
-        const recorder = this.recorder;
-        if (!recorder) return;
-        this.busy = true;
-        const chunks = this.chunks;
-        this.chunks = [];
-        this.recorder = undefined;
+      /**
+       * Close the current phrase and open the next one immediately, then queue
+       * its transcription. Capture resumes before recognition starts.
+       */
+      cutPhrase() {
+        const phrase = this.phrase;
+        if (!phrase || this.aborted) return;
+        this.phrase = undefined;
         this.speaking = false;
         this.silenceMs = 0;
-        await new Promise((resolve) => {
-          recorder.onstop = () => { resolve(); };
-          try { recorder.stop(); } catch { resolve(); }
-        });
-        if (!this.aborted) this.beginPhrase();
-        await this.transcribeChunks(chunks, recorder.mimeType);
-        this.busy = false;
+        this.openPhrase();
+        try {
+          phrase.recorder.onstop = () => { this.enqueue(phrase); };
+          phrase.recorder.stop();
+        } catch {
+          this.enqueue(phrase);
+        }
+      }
+
+      /** Run one transcription after the previous one settles, preserving order. */
+      enqueue(phrase) {
+        this.pending += 1;
+        this.onStatus('transcribing');
+        this.queue = this.queue
+          .then(() => this.transcribeChunks(phrase.chunks, phrase.mime))
+          .catch(() => undefined)
+          .then(() => {
+            this.pending -= 1;
+            if (this.pending === 0 && !this.aborted) this.onStatus('listening');
+          });
       }
 
       /** Convert captured chunks to text and hand the phrase to the caller. */
       async transcribeChunks(chunks, mimeType) {
-        if (!chunks || chunks.length === 0) { this.onStatus('listening'); return; }
+        if (!chunks || chunks.length === 0) return;
         const blob = new Blob(chunks, { type: mimeType || 'audio/webm' });
-        if (blob.size < 400) { this.onStatus('listening'); return; }
+        if (blob.size < 400) return;
         try {
-          this.onStatus('transcribing');
           const wave = await toWave(blob);
           const raw = await this.transcribe(wave);
           const phrase = formatPhrase(raw, this.prefs.get().punctuation);
           if (phrase !== '') this.onPhrase(phrase);
-          this.onStatus('listening');
         } catch (error) {
           this.onStatus('error:' + (error && error.message ? error.message : String(error)));
         }
       }
 
-      /** Finish capture and transcribe the last phrase, even without a detected pause. */
+      /** Finish capture, flush the last phrase, and wait for pending results. */
       async stop() {
         clearInterval(this.timer);
         this.timer = undefined;
-        const recorder = this.recorder;
-        const chunks = this.chunks;
-        this.recorder = undefined;
-        this.chunks = [];
-        if (recorder) {
+        const phrase = this.phrase;
+        this.phrase = undefined;
+        if (phrase) {
           await new Promise((resolve) => {
-            recorder.onstop = () => { resolve(); };
-            try { recorder.stop(); } catch { resolve(); }
+            phrase.recorder.onstop = () => { resolve(); };
+            try { phrase.recorder.stop(); } catch { resolve(); }
           });
+          this.pending += 1;
+          this.queue = this.queue.then(() => this.transcribeChunks(phrase.chunks, phrase.mime)).catch(() => undefined);
         }
         this.release();
-        await this.transcribeChunks(chunks, recorder && recorder.mimeType);
+        await this.queue;
       }
 
       release() {
         this.aborted = true;
         clearInterval(this.timer);
         this.timer = undefined;
-        try { if (this.recorder && this.recorder.state === 'recording') this.recorder.stop(); } catch { /* stopped */ }
-        this.recorder = undefined;
+        const phrase = this.phrase;
+        this.phrase = undefined;
+        try { if (phrase && phrase.recorder.state === 'recording') phrase.recorder.stop(); } catch { /* stopped */ }
         if (this.stream) this.stream.getTracks().forEach((track) => { track.stop(); });
         this.stream = undefined;
         this.analyser = undefined;
@@ -431,8 +471,17 @@ window.__ModuleLoader__.load({
       const [status, setStatus] = React.useState('idle');
       const [error, setError] = React.useState('');
       const [showSettings, setShowSettings] = React.useState(false);
+      const [devices, setDevices] = React.useState([]);
       const dictation = React.useRef(undefined);
       const inserted = React.useRef(0);
+
+      /** Audio inputs are only named after a grant, so this runs post-permission. */
+      const refreshDevices = async () => {
+        try {
+          const list = await navigator.mediaDevices.enumerateDevices();
+          setDevices(list.filter((device) => device.kind === 'audioinput'));
+        } catch { setDevices([]); }
+      };
 
       const insert = (phrase) => {
         if (!inputActions || typeof inputActions.insertText !== 'function') { setError(RU.noInsert); return; }
@@ -482,6 +531,7 @@ window.__ModuleLoader__.load({
           await active.start();
           setPhase('recording');
           setStatus('listening');
+          void refreshDevices();
         } catch (failure) {
           dictation.current = undefined;
           setPhase('idle');
@@ -561,6 +611,35 @@ window.__ModuleLoader__.load({
               onChange: (event) => { prefs.set({ wholeClip: event.target.checked }); },
             }),
             RU.wholeClip),
+          h('div', { className: 'gvSetting' },
+            h('span', null, RU.microphone),
+            h('select', {
+              className: 'gvSelect',
+              value: settings.deviceId || '',
+              onFocus: () => { void refreshDevices(); },
+              onChange: (event) => { prefs.set({ deviceId: event.target.value }); },
+            },
+            h('option', { value: '' }, RU.microphoneDefault),
+            ...devices.map((device, index) => h('option', { key: device.deviceId || index, value: device.deviceId },
+              device.label || ('Микрофон ' + (index + 1)))))),
+          h('div', { className: 'gvSetting' },
+            h('span', null, RU.pause),
+            h('input', {
+              className: 'gvNumber', type: 'number', min: 200, max: 2000, step: 50,
+              value: settings.minPauseMs,
+              onChange: (event) => {
+                const value = Number(event.target.value);
+                if (Number.isFinite(value)) prefs.set({ minPauseMs: Math.min(2000, Math.max(200, value)) });
+              },
+            })),
+          h('div', { className: 'gvSetting' },
+            h('span', null, RU.threshold),
+            h('input', {
+              className: 'gvRange', type: 'range', min: 0.004, max: 0.05, step: 0.002,
+              value: settings.silenceThreshold,
+              onChange: (event) => { prefs.set({ silenceThreshold: Number(event.target.value) }); },
+            }),
+            h('span', { className: 'gvValue' }, String(settings.silenceThreshold))),
           ...hotkeyFields.map(([field, label]) => hotkeyRow(field, label)))
         : null;
 

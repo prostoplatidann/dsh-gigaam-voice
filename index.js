@@ -38,7 +38,7 @@ const DEFAULTS = {
   maxAudioBytes: 4 * 1024 * 1024,
   prepareTimeoutMs: 180_000,
   inferenceTimeoutMs: 180_000,
-  idleTimeoutMs: 300_000,
+  idleTimeoutMs: 1_800_000,
   graceMs: 1000,
   maxLogBytes: 65_536,
   maxResponseBytes: 128 * 1024,
@@ -159,6 +159,19 @@ class GigaamWorker {
     const missing = this.checkFiles()
     if (missing === undefined) this.publish({ phase: 'standby' })
     else this.publish({ phase: 'unprepared', message: `Файл модели не найден: ${missing}` })
+  }
+
+  /**
+   * Load the model before the first recording so the first phrase is not
+   * delayed by a cold start. Silent when the model files are absent.
+   */
+  warm() {
+    if (this.checkFiles() !== undefined) return
+    if (this.worker !== undefined) return
+    void this.enqueue(async (signal) => {
+      await this.start(signal)
+      this.publish({ phase: 'ready' })
+    }).catch((error) => this.ctx.logger?.warn?.('GigaAM warm-up failed', error))
   }
 
   /** Host-owned preparation: verify files, then wake the worker so recognition becomes ready. */
@@ -387,6 +400,8 @@ export function apply(ctx, config) {
       transcribe: async (input, signal) => await worker.transcribe(input, signal),
     })
     worker.inspect()
+    // Cold model loading dominates the first phrase; warm it in the background.
+    setTimeout(() => { worker.warm() }, 1500)
     return async () => {
       const removing = unregister()
       await worker.dispose()
