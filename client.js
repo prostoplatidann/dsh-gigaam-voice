@@ -672,18 +672,6 @@ window.__ModuleLoader__.load({
           inject: () => ({ prefs, transcribe }),
         }, DictationCard));
 
-        // The bundle's microphone is redundant now that the card above the
-        // composer starts dictation. Claiming the single activity seat replaces
-        // it while the bundle's plugin keeps running to serve the speech Remote.
-        ctx.slots.inject('conversation.input.activity', () => {
-          try {
-            return ctx.slots.register({ name: 'conversation.input.activity', locale: NS }, () => null);
-          } catch (error) {
-            console.info('[gigaam-voice] the stock microphone keeps its seat:', error && error.message);
-            return () => {};
-          }
-        });
-
         ctx.effect(() => {
           const onKey = (event) => {
             if (!controller.mounted) return;
