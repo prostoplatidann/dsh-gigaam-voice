@@ -11,8 +11,14 @@ window.__ModuleLoader__.load({
 
     const NS = 'gigaam-voice';
     const PREFS_KEY = 'dsh.gigaam-voice.prefs';
-    const DEFAULT_PREFS = { punctuation: true, hotkey: true, minPauseMs: 700, visible: true };
-
+    const DEFAULT_PREFS = {
+      punctuation: true,
+      visible: true,
+      minPauseMs: 700,
+      hotkeyStart: 'Ctrl+Shift+M',
+      hotkeyStop: 'Ctrl+Shift+Space',
+      hotkeySend: 'Ctrl+Shift+Enter',
+    };
     const RU = {
       title: 'Живая диктовка',
       start: 'Начать живую диктовку',
@@ -27,6 +33,10 @@ window.__ModuleLoader__.load({
       hotkey: 'Горячая клавиша Ctrl+Shift+M',
       model: 'GigaAM-v2 CTC · локально',
       hide: 'Свернуть',
+      restore: 'Показать живую диктовку',
+      hotkeyStart: 'Начать',
+      hotkeyStop: 'Закончить',
+      hotkeySend: 'Распознать и отправить',
     };
 
     // Card chrome mirrors the composer card: same width cap, radius, surface,
@@ -60,6 +70,18 @@ window.__ModuleLoader__.load({
       'line-height:16px;color:var(--dsw-alias-label-secondary)}',
       '.gvSetting{display:inline-flex;align-items:center;gap:6px;cursor:pointer}',
       '.gvSetting input{accent-color:var(--dsw-alias-state-business-primary);margin:0}',
+      '.gvKey{width:118px;box-sizing:border-box;padding:3px 8px;border:0.5px solid var(--dsw-alias-border-l1);',
+      'border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);',
+      'font:inherit;font-size:12px;text-align:center;cursor:pointer}',
+      '.gvKey:focus{outline:2px solid var(--dsw-alias-label-primary);outline-offset:1px}',
+      '.gvBar{width:100%;max-width:var(--dsh-composer-card-max-width);margin:0 auto;display:flex;',
+      'justify-content:center}',
+      '.gvRestore{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 12px;border:0.5px dashed',
+      'var(--dsw-alias-border-l2);border-radius:9999px;background:transparent;',
+      'color:var(--dsw-alias-label-tertiary);font:inherit;font-size:12px;line-height:16px;cursor:pointer}',
+      '@media (hover:hover){.gvRestore:hover{color:var(--dsw-alias-label-primary);',
+      'border-color:var(--dsw-alias-border-l1)}}',
+      '.gvPillStop{color:var(--dsw-alias-state-error-primary)}',
     ].join('');
 
     function readPrefs() {
@@ -273,7 +295,7 @@ window.__ModuleLoader__.load({
         h('rect', { x: 7, y: 7, width: 10, height: 10, rx: 2, fill: 'currentColor' }));
     }
 
-    const controller = { toggle: () => {}, mounted: false };
+    const controller = { toggle: () => {}, stop: () => {}, send: async () => {}, mounted: false };
 
     /** Full-width dictation card above the composer. */
     function DictationCard(props) {
@@ -330,24 +352,45 @@ window.__ModuleLoader__.load({
       };
 
       controller.toggle = () => { if (dictation.current) void stop(); else void start(); };
+      controller.stop = () => { if (dictation.current) void stop(); };
+      controller.send = async () => {
+        const active = dictation.current;
+        if (!active) return;
+        dictation.current = undefined;
+        await active.stop();
+        setPhase('idle');
+        // Hand the finished text to the composer's own submit action when present.
+        if (inputActions && typeof inputActions.submit === 'function') {
+          try { inputActions.submit(); } catch (failure) { console.warn('[gigaam-voice] submit failed:', failure); }
+        }
+      };
       React.useEffect(() => {
         controller.mounted = true;
-        return () => { controller.mounted = false; controller.toggle = () => {}; };
+        return () => { controller.mounted = false; controller.toggle = () => {}; controller.stop = () => {}; controller.send = async () => {}; };
       }, []);
       React.useEffect(() => () => { const active = dictation.current; dictation.current = undefined; if (active) active.release(); }, []);
 
-      if (prefs.get().visible === false) return null;
-
+      const settings = prefs.get();
       const recording = phase === 'recording';
       const sliders = h('svg', { viewBox: '0 0 24 24', width: 14, height: 14, fill: 'none', 'aria-hidden': 'true' },
         h('path', { d: 'M4 8h10M18 8h2M4 16h2M10 16h10', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round' }),
         h('circle', { cx: 16, cy: 8, r: 2, stroke: 'currentColor', strokeWidth: 1.9 }),
         h('circle', { cx: 8, cy: 16, r: 2, stroke: 'currentColor', strokeWidth: 1.9 }));
+
+      // Collapsed: a slim, full-width restore bar instead of vanishing.
+      if (settings.visible === false) {
+        return h('div', { className: 'gvBar' },
+          h('button', {
+            type: 'button', className: 'gvRestore', title: RU.restore,
+            onClick: () => { prefs.set({ visible: true }); },
+          }, h(MicrophoneIcon), RU.restore));
+      }
+
       return h('div', { className: 'gvCard' },
         h('div', { className: 'gvHead' },
           recording
             ? h('button', {
-              type: 'button', className: 'gvPill',
+              type: 'button', className: 'gvPill gvPillStop',
               'aria-label': RU.stop, title: RU.stop,
               onClick: () => { void stop(); },
             }, h(StopIcon), RU.stop)
@@ -376,11 +419,46 @@ window.__ModuleLoader__.load({
         showSettings && h('div', { className: 'gvSettings' },
           h('label', { className: 'gvSetting' },
             h('input', {
-              type: 'checkbox', checked: prefs.get().punctuation !== false,
+              type: 'checkbox', checked: settings.punctuation !== false,
               onChange: (event) => { prefs.set({ punctuation: event.target.checked }); },
             }),
             RU.punctuation),
-          h('span', { className: 'gvSetting' }, RU.hotkey),
+          h('div', { className: 'gvSetting' },
+            h('span', null, RU.hotkeyStart),
+            h('input', {
+              className: 'gvKey', type: 'text', readOnly: true, value: settings.hotkeyStart,
+              onFocus: (event) => { event.target.select(); },
+              onKeyDown: (event) => {
+                if (['Control', 'Shift', 'Alt', 'Meta'].includes(event.key)) return;
+                event.preventDefault();
+                prefs.set({ hotkeyStart: describeEvent(event) });
+                event.target.blur();
+              },
+            })),
+          h('div', { className: 'gvSetting' },
+            h('span', null, RU.hotkeyStop),
+            h('input', {
+              className: 'gvKey', type: 'text', readOnly: true, value: settings.hotkeyStop,
+              onFocus: (event) => { event.target.select(); },
+              onKeyDown: (event) => {
+                if (['Control', 'Shift', 'Alt', 'Meta'].includes(event.key)) return;
+                event.preventDefault();
+                prefs.set({ hotkeyStop: describeEvent(event) });
+                event.target.blur();
+              },
+            })),
+          h('div', { className: 'gvSetting' },
+            h('span', null, RU.hotkeySend),
+            h('input', {
+              className: 'gvKey', type: 'text', readOnly: true, value: settings.hotkeySend,
+              onFocus: (event) => { event.target.select(); },
+              onKeyDown: (event) => {
+                if (['Control', 'Shift', 'Alt', 'Meta'].includes(event.key)) return;
+                event.preventDefault();
+                prefs.set({ hotkeySend: describeEvent(event) });
+                event.target.blur();
+              },
+            })),
           h('span', { className: 'gvSetting' }, RU.model)));
     }
 
@@ -412,12 +490,41 @@ window.__ModuleLoader__.load({
 
     const inject = ['slots', 'locale'];
 
+    /** Parse "Ctrl+Shift+M" into a matcher. */
+    function parseHotkey(spec) {
+      const parts = String(spec || '').split('+').map((part) => part.trim().toLowerCase()).filter(Boolean);
+      const key = parts.filter((part) => !['ctrl', 'shift', 'alt', 'meta'].includes(part))[0] || 'm';
+      return {
+        ctrl: parts.includes('ctrl'), shift: parts.includes('shift'),
+        alt: parts.includes('alt'), meta: parts.includes('meta'), key,
+      };
+    }
+
+    /** @returns whether a keyboard event matches a parsed combination. */
+    function matchesHotkey(event, combo) {
+      if (event.ctrlKey !== combo.ctrl || event.shiftKey !== combo.shift) return false;
+      if (event.altKey !== combo.alt || event.metaKey !== combo.meta) return false;
+      return String(event.key || '').toLowerCase() === combo.key;
+    }
+
+    /** Describe a keyboard event as a binding spec. */
+    function describeEvent(event) {
+      const parts = [];
+      if (event.ctrlKey) parts.push('Ctrl');
+      if (event.shiftKey) parts.push('Shift');
+      if (event.altKey) parts.push('Alt');
+      if (event.metaKey) parts.push('Meta');
+      const key = String(event.key || '').toUpperCase();
+      if (!['CONTROL', 'SHIFT', 'ALT', 'META'].includes(key)) parts.push(key.length === 1 ? key : key.charAt(0) + key.slice(1).toLowerCase());
+      return parts.join('+');
+    }
+
     function apply(ctx) {
       try {
         ctx.effect(() => ctx.locale.register(NS, { ru: RU, en: RU }), 'gigaam-voice: dictionaries');
         const prefs = createPrefsStore();
         const transcribe = createTranscriber(ctx);
-        console.info('[gigaam-voice] card ready (v0.7.0)');
+        console.info('[gigaam-voice] card ready (v0.8.0)');
 
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
           name: 'conversation.input.dock', id: 'gigaam-voice', order: 10, locale: NS,
@@ -426,16 +533,22 @@ window.__ModuleLoader__.load({
 
         ctx.effect(() => {
           const onKey = (event) => {
-            if (!prefs.get().hotkey) return;
-            if (!event.ctrlKey || !event.shiftKey || event.altKey) return;
-            if (event.code !== 'KeyM') return;
+            const settings = prefs.get();
             if (!controller.mounted) return;
-            event.preventDefault();
-            controller.toggle();
+            if (matchesHotkey(event, parseHotkey(settings.hotkeyStart))) {
+              event.preventDefault();
+              controller.toggle();
+            } else if (matchesHotkey(event, parseHotkey(settings.hotkeyStop))) {
+              event.preventDefault();
+              controller.stop();
+            } else if (matchesHotkey(event, parseHotkey(settings.hotkeySend))) {
+              event.preventDefault();
+              void controller.send();
+            }
           };
           window.addEventListener('keydown', onKey);
           return () => { window.removeEventListener('keydown', onKey); };
-        }, 'gigaam-voice: hotkey');
+        }, 'gigaam-voice: hotkeys');
       } catch (error) {
         console.error('[gigaam-voice] activation failed:', error);
       }
