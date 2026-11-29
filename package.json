@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-speech-to-text-gigaam",
-  "version": "1.0.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "DSH plugin: локальное распознавание русской и английской речи GigaAM-v4 (Сбер) через sherpa-onnx для кнопки голосового ввода.",
+  "description": "DSH plugin: локальное распознавание русской речи GigaAM-v2 (Сбер) через sherpa-onnx: кнопка голосового ввода, живая диктовка с вставкой предложений после пауз и горячая клавиша.",
   "license": "MIT",
   "type": "module",
   "keywords": [
@@ -11,12 +11,14 @@
     "deepseek-harness",
     "speech-to-text",
     "voice-input",
+    "dictation",
     "gigaam",
     "sber",
     "голосовой ввод"
   ],
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
     "./worker": "./gigaam-worker.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
@@ -24,6 +26,7 @@
   },
   "files": [
     "index.js",
+    "client.js",
     "gigaam-worker.js",
     "cordis.patch.yml",
     "locale/*.json",
@@ -36,6 +39,17 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-shortcuts",
+        "@deepseek-ai/dsh-experimental-client-ui-voice-input"
+      ]
     }
   }
 }

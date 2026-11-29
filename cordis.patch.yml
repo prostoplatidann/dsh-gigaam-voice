@@ -1,5 +1,4 @@
-# Слой GigaAM-провайдера: вставляем строку плагина и переопределяем распознаватель по умолчанию.
-# Если строка speech-to-text ещё не смонтирована (бандл выключен), переопределение молча пропустят.
+# Слой GigaAM-провайдера и его собственного микрофона.
 - insert:
     - id: gigaam-local
       name: '@local/dsh-speech-to-text-gigaam'
@@ -13,3 +12,8 @@
   name: '@deepseek-ai/dsh-experimental-speech-to-text'
   config:
     defaultProvider: gigaam-local
+# Встроенная кнопка микрофона уступает место строке GigaAM: слот одиночный,
+# а своя строка даёт живую диктовку, авто-пунктуацию и горячую клавишу.
+- id: ui-voice-input
+  name: '@deepseek-ai/dsh-experimental-client-ui-voice-input'
+  disabled: true
