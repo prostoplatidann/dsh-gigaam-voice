@@ -473,7 +473,6 @@ window.__ModuleLoader__.load({
       const [showSettings, setShowSettings] = React.useState(false);
       const [devices, setDevices] = React.useState([]);
       const dictation = React.useRef(undefined);
-      const inserted = React.useRef(0);
 
       /** Audio inputs are only named after a grant, so this runs post-permission. */
       const refreshDevices = async () => {
@@ -487,12 +486,11 @@ window.__ModuleLoader__.load({
         if (!inputActions || typeof inputActions.insertText !== 'function') { setError(RU.noInsert); return; }
         try {
           const span = typeof inputActions.captureInsertion === 'function' ? inputActions.captureInsertion() : undefined;
-          // Phrases arrive one at a time; separate them so the draft reads as
-          // running text instead of glued words.
-          const text = inserted.current > 0 ? ' ' + phrase : phrase;
-          const ok = inputActions.insertText(text, span);
+          // Every phrase carries a trailing space, so consecutive phrases and
+          // separate dictation sessions both stay separated — the previous
+          // phrase already left the separator behind.
+          const ok = inputActions.insertText(phrase + ' ', span);
           if (ok === false) setError(RU.noInsert);
-          else inserted.current += 1;
         } catch (failure) {
           console.warn('[gigaam-voice] insertText failed:', failure);
           setError(RU.noInsert);
@@ -510,7 +508,6 @@ window.__ModuleLoader__.load({
       const start = async () => {
         if (dictation.current) return;
         setError(''); setPhase('starting'); setStatus('starting');
-        inserted.current = 0;
         const active = new Dictation(
           transcribe, prefs,
           (phrase) => {
