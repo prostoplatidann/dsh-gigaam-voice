@@ -400,8 +400,9 @@ export function apply(ctx, config) {
       transcribe: async (input, signal) => await worker.transcribe(input, signal),
     })
     worker.inspect()
-    // Cold model loading dominates the first phrase; warm it in the background.
-    setTimeout(() => { worker.warm() }, 1500)
+    // Warm the model after startup has settled: loading 242 MB during boot
+    // competes with the UI for CPU and makes the window feel frozen.
+    setTimeout(() => { worker.warm() }, 8000)
     return async () => {
       const removing = unregister()
       await worker.dispose()
