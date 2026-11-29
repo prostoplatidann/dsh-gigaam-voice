@@ -174,8 +174,7 @@ window.__ModuleLoader__.load({
     /**
      * One dictation session: continuous microphone capture cut into phrases at
      * pauses, each phrase transcribed and (optionally) inserted into the draft.
-     */
-    class Dictation {
+     */    class Dictation {
       constructor(transcribe, prefs) {
         this.transcribe = transcribe;
         this.prefs = prefs;
@@ -301,7 +300,8 @@ window.__ModuleLoader__.load({
 
     /** Dedicated settings page for the plugin. */
     function SettingsPage(props) {
-      const { store, t } = props;
+      const { store } = props;
+      const t = typeof props.t === 'function' ? props.t : (key) => (LOCALES.ru[key] || key);
       const [, setRevision] = React.useState(0);
       React.useEffect(() => store.subscribe(() => setRevision((value) => value + 1)), [store]);
       const prefs = store.get();
@@ -335,18 +335,32 @@ window.__ModuleLoader__.load({
      * each recognized phrase into the session draft.
      */
     function VoicePanel(props) {
-      const { inputActions, locked, onActiveChange, transcribe, prefs, t } = props;
+      const { inputActions, locked, onActiveChange, transcribe, prefs } = props;
+      const t = typeof props.t === 'function' ? props.t : (key, vars) => {
+        const template = LOCALES.ru[key] || key;
+        return vars ? template.replace(/\{(\w+)\}/g, (match, name) => (vars[name] === undefined ? match : String(vars[name]))) : template;
+      };
       const [phase, setPhase] = React.useState('idle');
       const [lines, setLines] = React.useState([]);
       const [status, setStatus] = React.useState('');
       const dictation = React.useRef(undefined);
       const expanded = phase !== 'idle';
-      React.useLayoutEffect(() => { onActiveChange(expanded); return () => { onActiveChange(false); }; }, [expanded, onActiveChange]);
+      React.useLayoutEffect(() => {
+        // The composer may omit this callback; a throw here would blank the row.
+        try { if (typeof onActiveChange === 'function') onActiveChange(expanded); } catch (error) { console.warn('[gigaam-voice] onActiveChange failed:', error); }
+        return () => { try { if (typeof onActiveChange === 'function') onActiveChange(false); } catch { /* ignore */ } };
+      }, [expanded, onActiveChange]);
 
       const insert = (text) => {
-        if (!inputActions || typeof inputActions.insertText !== 'function') return false;
+        if (!inputActions || typeof inputActions.insertText !== 'function') {
+          console.warn('[gigaam-voice] the composer provides no insertText action; transcript kept in the panel')
+          return false;
+        }
         const span = typeof inputActions.captureInsertion === 'function' ? inputActions.captureInsertion() : undefined;
-        try { return inputActions.insertText(text, span) !== false; } catch { return false; }
+        try { return inputActions.insertText(text, span) !== false; } catch (error) {
+          console.warn('[gigaam-voice] insertText failed:', error)
+          return false;
+        }
       };
 
       const stop = async () => {
@@ -359,11 +373,7 @@ window.__ModuleLoader__.load({
 
       const start = async () => {
         if (locked || dictation.current) return;
-        const active = new Dictation(async (wave) => {
-          const result = await transcribe({ audioBase64: audioBase64(wave), providerId: props.providerId, language: props.language });
-          if (!result || result.ok !== true) throw new Error(result && result.error ? result.error.message : 'speech request failed');
-          return result.value.text;
-        }, prefs);
+        const active = new Dictation(async (wave) => await transcribe(wave), prefs);
         active.onPhrase = (phrase) => {
           setLines((previous) => [...previous.slice(-4), phrase]);
           if (prefs.get().liveDictation) insert(phrase);
@@ -410,28 +420,39 @@ window.__ModuleLoader__.load({
             lines.map((line, index) => h('div', { key: index, className: 'gvLine' }, line)))));
     }
 
-    const inject = ['slots', 'locale', 'remote', 'remote.speech'];
+    const inject = ['slots', 'locale'];
+
+    /** Post one WAV phrase to the plugin's own local endpoint. */
+    async function transcribeWave(wave, language) {
+      const response = await fetch('/api/gigaam/transcribe?language=' + encodeURIComponent(language || 'ru'), {
+        method: 'POST',
+        headers: { 'content-type': 'audio/wav', 'x-gigaam-client': '1' },
+        body: wave,
+      });
+      const value = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(value && value.error ? value.error : 'HTTP ' + response.status);
+      return String(value.text || '');
+    }
 
     /** Register dictionaries, the composer microphone row, the hotkey and the settings page. */
     function apply(ctx) {
       ctx.effect(() => ctx.locale.register(NS, LOCALES), 'gigaam-voice: dictionaries');
       const t = ctx.locale.bind(NS);
       const prefs = createPrefsStore();
+      // Visible in DevTools: confirms which version of this module the page loaded.
+      console.info('[gigaam-voice] client ready (v0.2.1)');
 
       ctx.slots.inject('conversation.input.activity', () => ctx.slots.register({
         name: 'conversation.input.activity', locale: NS,
         inject: () => ({
-          t,
           prefs,
-          providerId: 'gigaam-local',
-          language: 'ru',
-          transcribe: async (request, signal) => await ctx.remote.speech.transcribe(request, signal),
+          transcribe: async (wave) => await transcribeWave(wave, 'ru'),
         }),
       }, VoicePanel));
 
       ctx.slots.inject('settings.section', () => ctx.slots.register({
         name: 'settings.section', id: 'gigaam-voice', order: 60, label: () => t('settingsTitle'), locale: NS,
-        inject: () => ({ store: prefs, t }),
+        inject: () => ({ store: prefs }),
       }, SettingsPage));
 
       ctx.effect(() => {

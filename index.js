@@ -331,4 +331,37 @@ export function apply(ctx, config) {
       await removing
     }
   })
+
+  // Own local endpoint for the plugin's browser half. The composer row posts one
+  // WAV phrase here; the same managed worker transcribes it. The route is local
+  // only: it demands the plugin's own header, so a cross-site page cannot drive
+  // the microphone model, and it is absent from compositions without a web server.
+  ctx.inject(['webServer'], (scope) => {
+    scope.effect(() => scope.webServer.register({
+      kind: 'exact',
+      path: '/api/gigaam/transcribe',
+      handler: async (request, response) => {
+        const reply = (status, value) => {
+          response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+          response.end(JSON.stringify(value))
+        }
+        if (request.method !== 'POST') { request.resume(); reply(405, { error: 'Method not allowed' }); return }
+        if (request.headers['x-gigaam-client'] !== '1') { request.resume(); reply(403, { error: 'Forbidden' }); return }
+        const length = Number(request.headers['content-length'])
+        if (!Number.isSafeInteger(length) || length < 46 || length > c.maxAudioBytes) {
+          request.resume(); reply(413, { error: 'Недопустимый размер аудио' }); return
+        }
+        try {
+          const chunks = []
+          for await (const chunk of request) chunks.push(chunk)
+          const audio = Buffer.concat(chunks)
+          const language = new URL(request.url ?? '/', 'http://localhost').searchParams.get('language') ?? 'ru'
+          const signal = AbortSignal.timeout(c.inferenceTimeoutMs)
+          reply(200, await worker.transcribe({ audio, language }, signal))
+        } catch (error) {
+          reply(500, { error: error instanceof Error ? error.message : String(error) })
+        }
+      },
+    }), 'gigaam-local: transcription route')
+  })
 }
