@@ -429,17 +429,21 @@ window.__ModuleLoader__.load({
       React.useEffect(() => prefs.subscribe(() => setRevision((value) => value + 1)), [prefs]);
       const [phase, setPhase] = React.useState('idle');
       const [status, setStatus] = React.useState('idle');
-      const [text, setText] = React.useState('');
       const [error, setError] = React.useState('');
       const [showSettings, setShowSettings] = React.useState(false);
       const dictation = React.useRef(undefined);
+      const inserted = React.useRef(0);
 
       const insert = (phrase) => {
         if (!inputActions || typeof inputActions.insertText !== 'function') { setError(RU.noInsert); return; }
         try {
           const span = typeof inputActions.captureInsertion === 'function' ? inputActions.captureInsertion() : undefined;
-          const ok = inputActions.insertText(phrase, span);
+          // Phrases arrive one at a time; separate them so the draft reads as
+          // running text instead of glued words.
+          const text = inserted.current > 0 ? ' ' + phrase : phrase;
+          const ok = inputActions.insertText(text, span);
           if (ok === false) setError(RU.noInsert);
+          else inserted.current += 1;
         } catch (failure) {
           console.warn('[gigaam-voice] insertText failed:', failure);
           setError(RU.noInsert);
@@ -456,11 +460,12 @@ window.__ModuleLoader__.load({
 
       const start = async () => {
         if (dictation.current) return;
-        setError(''); setText(''); setPhase('starting'); setStatus('starting');
+        setError(''); setPhase('starting'); setStatus('starting');
+        inserted.current = 0;
         const active = new Dictation(
           transcribe, prefs,
           (phrase) => {
-            setText((previous) => (previous === '' ? phrase : previous + ' ' + phrase));
+            // The draft is the single destination: the card shows status only.
             insert(phrase);
           },
           (value) => {
@@ -589,7 +594,7 @@ window.__ModuleLoader__.load({
                   onMouseDown: (event) => { event.preventDefault(); },
                   onClick: () => { void start(); },
                 }, h(MicrophoneIcon), RU.start),
-                h('span', { className: 'gvStatus gvGrow' }, text !== '' ? text : RU.idle),
+                h('span', { className: 'gvStatus gvGrow' }, RU.idle),
                 h('button', {
                   type: 'button', className: 'gvIcon', title: RU.expand,
                   onClick: () => { prefs.set({ collapsed: false }); },
@@ -613,8 +618,7 @@ window.__ModuleLoader__.load({
                 type: 'button', className: 'gvIcon', title: RU.collapse,
                 onClick: () => { prefs.set({ collapsed: true }); },
               }, chevron(false))),
-            text !== '' && h('div', { className: 'gvText' }, text),
-            text === '' && error === '' && !showSettings && h('div', { className: 'gvStatus' }, RU.hint),
+            error === '' && !showSettings && !recording && h('div', { className: 'gvStatus' }, RU.hint),
             error !== '' && h('div', { className: 'gvError' }, error),
             settingsBlock)));
     }
@@ -667,6 +671,18 @@ window.__ModuleLoader__.load({
           name: 'conversation.input.dock', id: 'gigaam-voice', order: 10, locale: NS,
           inject: () => ({ prefs, transcribe }),
         }, DictationCard));
+
+        // The bundle's microphone is redundant now that the card above the
+        // composer starts dictation. Claiming the single activity seat replaces
+        // it while the bundle's plugin keeps running to serve the speech Remote.
+        ctx.slots.inject('conversation.input.activity', () => {
+          try {
+            return ctx.slots.register({ name: 'conversation.input.activity', locale: NS }, () => null);
+          } catch (error) {
+            console.info('[gigaam-voice] the stock microphone keeps its seat:', error && error.message);
+            return () => {};
+          }
+        });
 
         ctx.effect(() => {
           const onKey = (event) => {
