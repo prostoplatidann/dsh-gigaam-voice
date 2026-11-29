@@ -397,7 +397,7 @@ window.__ModuleLoader__.load({
         console.info('[gigaam-voice] panel ready (v0.6.0)');
 
         ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
-          name: 'conversation.composer.dock', locale: NS,
+          name: 'conversation.composer.dock', id: 'gigaam-voice', order: 10, locale: NS,
           inject: () => ({ prefs, transcribe }),
         }, DictationPanel));
 
