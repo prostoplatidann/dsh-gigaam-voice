@@ -45,23 +45,35 @@ const DEFAULTS = {
   punctuation: true,
 }
 
-const COMMA_BEFORE = ['но ', 'а ', 'что ', 'чтобы ', 'потому что ', 'который ', 'которая ', 'которые ', 'если ', 'когда ']
+const COMMA_BEFORE = ['но ', 'а ', 'что ', 'чтобы ', 'потому что ', 'который ', 'которая ', 'которые ', 'если ', 'когда ',
+  'и ', 'или ', 'чтобы ', 'пока ', 'хотя ', 'поэтому ', 'потом ', 'потомучто ']
 
 /**
- * Give one recognized phrase sentence shape: a leading capital, commas before
- * frequent conjunctions, and a closing period. The v2 CTC model emits bare
- * lowercase text, so this runs on the Host for every consumer.
- * @param text - raw recognizer output.
+ * Give one sentence its shape: a leading capital, commas before frequent
+ * conjunctions, and a closing period. The v2 CTC model emits bare lowercase
+ * text without punctuation, so this runs on the Host for every consumer.
+ * @param text - one VAD segment from the recognizer.
  * @param enabled - deployment switch; false returns the text unchanged.
  */
-function punctuate(text, enabled) {
+function punctuateSentence(text, enabled) {
   const clean = String(text || '').replace(/\s+/g, ' ').trim()
   if (!enabled || clean === '') return clean
   let out = clean.charAt(0).toUpperCase() + clean.slice(1)
   for (const word of COMMA_BEFORE) {
-    out = out.replace(new RegExp('(?<=[а-яёa-z0-9]) ' + word, 'gi'), (match) => ', ' + match.slice(1))
+    out = out.replace(new RegExp('(?<=[а-яёa-z0-9]) ' + word.trim() + ' ', 'gi'), (match) => ', ' + match.slice(1))
   }
   return /[.!?…]$/.test(out) ? out : out + '.'
+}
+
+/**
+ * Build the final transcript from VAD segments. Each segment ends at a pause,
+ * which is the strongest sentence boundary the recognizer offers.
+ * @param segments - per-pause recognizer output.
+ * @param enabled - deployment switch for sentence punctuation.
+ */
+function punctuate(segments, enabled) {
+  const parts = segments.map((segment) => punctuateSentence(segment, enabled)).filter(Boolean)
+  return parts.join(' ')
 }
 
 /** Wait for a cancellable promise without losing ownership of its settlement. */
@@ -282,7 +294,9 @@ class GigaamWorker {
       if (!response.ok) throw new Error(String(value?.error ?? `GigaAM worker failed: ${response.status}`))
       bounded.throwIfAborted()
       return {
-        text: punctuate(String(value.text ?? ''), this.config.punctuation),
+        text: Array.isArray(value.segments)
+          ? punctuate(value.segments.map(String), this.config.punctuation)
+          : punctuateSentence(String(value.text ?? ''), this.config.punctuation),
         audioSeconds: Number(value.audioSeconds ?? 0),
         inferenceSeconds: Number(value.inferenceSeconds ?? 0),
       }

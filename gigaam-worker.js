@@ -100,8 +100,11 @@ function transcribe(audio, language) {
   }
   detector.flush()
   drain()
+  const segments = texts.map((text) => text.trim()).filter(Boolean)
   return {
-    text: texts.filter(Boolean).join(' ').trim(),
+    text: segments.join(' ').trim(),
+    // VAD boundaries are natural pauses, so each segment is one sentence.
+    segments,
     audioSeconds: samples.length / 16000,
     inferenceSeconds: (performance.now() - started) / 1000,
   }
