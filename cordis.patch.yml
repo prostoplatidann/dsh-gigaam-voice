@@ -1,0 +1,15 @@
+# Слой GigaAM-провайдера: вставляем строку плагина и переопределяем распознаватель по умолчанию.
+# Если строка speech-to-text ещё не смонтирована (бандл выключен), переопределение молча пропустят.
+- insert:
+    - id: gigaam-local
+      name: '@local/dsh-speech-to-text-gigaam'
+      config:
+        dataRoot: !!js dshHomePath('speech-to-text', 'gigaam')
+        modelFile: sherpa-onnx-nemo-ctc-giga-am-v2-russian-2025-04-19/model.int8.onnx
+        tokensFile: sherpa-onnx-nemo-ctc-giga-am-v2-russian-2025-04-19/tokens.txt
+        threads: 3
+        featureDim: 80
+- id: speech-to-text
+  name: '@deepseek-ai/dsh-experimental-speech-to-text'
+  config:
+    defaultProvider: gigaam-local

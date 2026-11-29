@@ -1,0 +1,41 @@
+{
+  "name": "@local/dsh-speech-to-text-gigaam",
+  "version": "1.0.0",
+  "private": true,
+  "description": "DSH plugin: локальное распознавание русской и английской речи GigaAM-v4 (Сбер) через sherpa-onnx для кнопки голосового ввода.",
+  "license": "MIT",
+  "type": "module",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "speech-to-text",
+    "voice-input",
+    "gigaam",
+    "sber",
+    "голосовой ввод"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./worker": "./gigaam-worker.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "gigaam-worker.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
+  "dependencies": {
+    "sherpa-onnx-node": "1.13.8"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

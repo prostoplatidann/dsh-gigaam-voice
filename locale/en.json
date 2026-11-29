@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "GigaAM voice input (Sber, local)",
+    "description": "Local Russian and English recognition for the microphone button: Sber's open GigaAM-v4 model runs on this computer through sherpa-onnx, audio never leaves the machine. Requires the Voice Input bundle.",
+    "detail": "docs/DETAIL.en.md"
+  }
+}
