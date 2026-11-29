@@ -626,21 +626,35 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Prefer the speech Remote the Voice Input bundle mounts. The nested path is
-     * injected as its own service, so `ctx.remote.speech` is the only safe
-     * access: touching `ctx.remote` alone throws "without inject".
+     * Transcribe one WAV phrase. The speech Remote is the primary path (the
+     * Voice Input bundle mounts it); both `remote` and `remote.speech` are
+     * declared because the Cordis proxy validates every level of the path.
+     * The plugin's own Host route is the fallback when the Remote is absent.
      */
     function createTranscriber(ctx) {
       return async (wave) => {
-        const result = await ctx.remote.speech.transcribe({
-          audioBase64: toBase64(wave), providerId: 'gigaam-local', language: 'ru',
-        });
-        if (result && result.ok === true) return String(result.value.text || '');
-        throw new Error(result && result.error ? result.error.message : 'speech request failed');
+        try {
+          const result = await ctx.remote.speech.transcribe({
+            audioBase64: toBase64(wave), providerId: 'gigaam-local', language: 'ru',
+          });
+          if (result && result.ok === true) return String(result.value.text || '');
+          throw new Error(result && result.error ? result.error.message : 'speech request failed');
+        } catch (failure) {
+          if (!(failure instanceof TypeError) && !/without inject/.test(String(failure && failure.message))) throw failure;
+          // Remote unavailable in this assembly: use the plugin's own route.
+          const response = await fetch('/api/gigaam/transcribe?language=ru', {
+            method: 'POST',
+            headers: { 'content-type': 'audio/wav', 'x-gigaam-client': '1' },
+            body: wave,
+          });
+          const value = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(value && value.error ? value.error : 'HTTP ' + response.status);
+          return String(value.text || '');
+        }
       };
     }
 
-    const inject = ['slots', 'locale', 'remote.speech'];
+    const inject = ['slots', 'locale', 'remote', 'remote.speech'];
 
     function apply(ctx) {
       try {
