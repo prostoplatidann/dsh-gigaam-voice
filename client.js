@@ -1,9 +1,7 @@
 /**
- * Browser half of the GigaAM voice input: owns the composer's microphone
- * activity (the bundle's own microphone row is disabled), turns speech into
- * sentences at natural pauses, inserts them into the draft through the
- * composer's own insertion action, and exposes its preferences on a dedicated
- * settings page.
+ * Browser half of the GigaAM voice input: the composer's microphone row in the
+ * host's own voice-input styling (round trigger, live amplitude waveform, round
+ * cancel and stop buttons), extended with sentence-by-sentence live dictation.
  */
 window.__ModuleLoader__.load({
   id: '@local/dsh-speech-to-text-gigaam',
@@ -13,18 +11,17 @@ window.__ModuleLoader__.load({
 
     const NS = 'gigaam-voice';
     const PREFS_KEY = 'dsh.gigaam-voice.prefs';
-    const DEFAULT_PREFS = { punctuation: true, hotkey: true, liveDictation: true, minPauseMs: 700 };
+    const DEFAULT_PREFS = { punctuation: true, liveDictation: true, hotkey: true, minPauseMs: 700 };
+    const BARS = 80;
 
     const LOCALES = {
       ru: {
-        dictate: 'Диктовать (GigaAM)',
+        dictate: 'Диктовать',
         start: 'Начать диктовку',
         stop: 'Готово',
         cancel: 'Отмена',
         listening: 'Слушаю…',
         transcribing: 'Распознаю…',
-        preparing: 'Готовлю модель…',
-        unavailable: 'GigaAM не готов: включите бандл Voice Input и подготовьте модель',
         empty: 'Ничего не распознано',
         failed: 'Не удалось распознать: {message}',
         settingsTitle: 'Голосовой ввод GigaAM',
@@ -39,14 +36,12 @@ window.__ModuleLoader__.load({
         modelDesc: 'GigaAM-v2 CTC (русский), sherpa-onnx, полностью локально.',
       },
       en: {
-        dictate: 'Dictate (GigaAM)',
+        dictate: 'Dictate',
         start: 'Start dictation',
         stop: 'Done',
         cancel: 'Cancel',
         listening: 'Listening…',
         transcribing: 'Transcribing…',
-        preparing: 'Preparing the model…',
-        unavailable: 'GigaAM is not ready: enable the Voice Input bundle and prepare the model',
         empty: 'Nothing recognized',
         failed: 'Recognition failed: {message}',
         settingsTitle: 'GigaAM voice input',
@@ -62,20 +57,30 @@ window.__ModuleLoader__.load({
       },
     };
 
+    // Mirrors the host voice-input stylesheet: the row must look native.
     const CSS = [
-      '.gvRow{display:flex;align-items:center;gap:8px;min-height:32px}',
-      '.gvBtn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border:0;',
-      'border-radius:9999px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}',
-      '@media (hover:hover){.gvBtn:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}',
-      '.gvBtn:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:1px}',
-      '.gvBtn[disabled]{opacity:.45;cursor:default}',
-      '.gvRec{color:#e5484d}',
-      '.gvPanel{display:flex;flex-direction:column;gap:6px;min-width:0;max-width:100%}',
-      '.gvLines{display:flex;flex-direction:column;gap:2px;max-height:96px;overflow:auto;font-size:12px;line-height:16px;',
-      'color:var(--dsw-alias-label-secondary)}',
-      '.gvLine{white-space:pre-wrap;word-break:break-word}',
-      '.gvStatus{font-size:12px;line-height:16px;color:var(--dsw-alias-label-tertiary)}',
-      '.gvError{font-size:12px;line-height:16px;color:#e5484d}',
+      '.gvAnchor{display:inline-flex;flex:none}',
+      '.gvTrigger{width:28px;padding:0;flex:none;display:inline-flex;align-items:center;justify-content:center;',
+      'height:32px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;',
+      'transition:background .15s ease,color .15s ease}',
+      '@media (hover:hover){.gvTrigger:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}',
+      '.gvTrigger:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:1px}',
+      '.gvTrigger[disabled]{opacity:.45;cursor:default}',
+      '.gvCapture{display:flex;flex-direction:column;gap:6px;width:100%;min-width:0}',
+      '.gvRow{display:flex;align-items:center;gap:12px;width:100%;min-width:0;min-height:34px}',
+      '.gvRound{width:32px;height:32px;padding:0;border:0;border-radius:50%;flex:none;display:inline-flex;',
+      'align-items:center;justify-content:center;background:var(--dsw-specific-selector);color:var(--dsw-alias-label-secondary);cursor:pointer}',
+      '@media (hover:hover){.gvRound:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover-solid);color:var(--dsw-alias-label-primary)}}',
+      '.gvRound:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:1px}',
+      '.gvRound[disabled]{opacity:.45;cursor:default}',
+      '.gvWave{display:block;flex:1;width:0;height:24px;min-width:24px;color:var(--dsw-alias-label-secondary)}',
+      '.gvMessage{display:flex;align-items:center;gap:8px;flex:1;min-width:0;font-size:12px;',
+      'color:var(--dsw-alias-label-secondary);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}',
+      '.gvLines{display:flex;flex-direction:column;gap:2px;padding-left:44px;font-size:12px;line-height:16px;',
+      'color:var(--dsw-alias-label-tertiary);max-height:48px;overflow:hidden}',
+      '.gvLine{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+      '.gvError{color:var(--dsw-alias-state-error-primary);font-size:12px;line-height:16px;padding-left:44px;',
+      'overflow-wrap:anywhere}',
       '.gvCard{display:flex;flex-direction:column;gap:14px;padding:4px 0}',
       '.gvCardTitle{font-size:14px;font-weight:600;color:var(--dsw-alias-label-primary)}',
       '.gvCardDesc{font-size:12px;line-height:17px;color:var(--dsw-alias-label-tertiary)}',
@@ -85,7 +90,7 @@ window.__ModuleLoader__.load({
       '.gvPrefDesc{font-size:12px;line-height:16px;color:var(--dsw-alias-label-tertiary)}',
       '.gvSwitch{flex:none;position:relative;width:36px;height:20px;border-radius:9999px;border:0;padding:0;cursor:pointer;',
       'background:var(--dsw-alias-border-l3);transition:background .15s ease}',
-      '.gvSwitch[aria-checked=true]{background:var(--dsw-alias-label-primary)}',
+      '.gvSwitch[aria-checked=true]{background:var(--dsw-alias-state-business-primary)}',
       '.gvKnob{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:9999px;background:#fff;',
       'transition:transform .15s ease}',
       '.gvSwitch[aria-checked=true] .gvKnob{transform:translateX(16px)}',
@@ -110,7 +115,7 @@ window.__ModuleLoader__.load({
         get: () => value,
         set(patch) {
           value = { ...value, ...patch };
-          try { window.localStorage.setItem(PREFS_KEY, JSON.stringify(value)); } catch { /* storage may be unavailable */ }
+          try { window.localStorage.setItem(PREFS_KEY, JSON.stringify(value)); } catch { /* storage unavailable */ }
           for (const listener of [...listeners]) listener();
         },
         subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -132,13 +137,6 @@ window.__ModuleLoader__.load({
         view.setInt16(44 + i * 2, Math.round(value * (value < 0 ? 32768 : 32767)), true);
       }
       return bytes;
-    }
-
-    /** Base64 of the recording for the JSON Remote carrier. */
-    function audioBase64(bytes) {
-      let text = '';
-      for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
-      return btoa(text);
     }
 
     /** Resample one recorded blob to 16 kHz mono WAV bytes. */
@@ -172,9 +170,10 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * One dictation session: continuous microphone capture cut into phrases at
-     * pauses, each phrase transcribed and (optionally) inserted into the draft.
-     */    class Dictation {
+     * One dictation session: continuous capture cut into phrases at pauses, each
+     * phrase transcribed and (optionally) inserted into the draft.
+     */
+    class Dictation {
       constructor(transcribe, prefs) {
         this.transcribe = transcribe;
         this.prefs = prefs;
@@ -191,19 +190,16 @@ window.__ModuleLoader__.load({
         this.onStatus = () => {};
       }
 
-      /** Acquire the microphone and start the first phrase. */
       async start() {
         this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false });
-        const context = new AudioContext();
-        this.context = context;
-        this.analyser = context.createAnalyser();
+        this.context = new AudioContext();
+        this.analyser = this.context.createAnalyser();
         this.analyser.fftSize = 512;
-        context.createMediaStreamSource(this.stream).connect(this.analyser);
+        this.context.createMediaStreamSource(this.stream).connect(this.analyser);
         this.startPhrase();
         this.timer = setInterval(() => { this.monitor(); }, 100);
       }
 
-      /** Begin recording a new phrase from the live stream. */
       startPhrase() {
         if (typeof MediaRecorder === 'undefined' || this.aborted) return;
         this.chunks = [];
@@ -214,20 +210,23 @@ window.__ModuleLoader__.load({
         this.recorder = recorder;
       }
 
-      /** Measure the input level and finish the phrase after a long enough pause. */
-      monitor() {
-        if (this.aborted || !this.analyser || this.busy) return;
+      /** Current microphone level, as the host waveform reads it. */
+      amplitude() {
+        if (!this.analyser) return 0;
         this.analyser.getFloatTimeDomainData(this.samples);
         let sum = 0;
         for (const sample of this.samples) sum += sample * sample;
-        const rms = Math.sqrt(sum / this.samples.length);
-        if (rms < 0.012) this.silenceMs += 100; else this.silenceMs = 0;
+        return Math.sqrt(sum / this.samples.length);
+      }
+
+      monitor() {
+        if (this.aborted || this.busy) return;
+        if (this.amplitude() < 0.012) this.silenceMs += 100; else this.silenceMs = 0;
         if (this.silenceMs >= this.prefs.get().minPauseMs && this.recorder && this.recorder.state === 'recording') {
           void this.finishPhrase();
         }
       }
 
-      /** Stop the current phrase, transcribe it, and start the next one. */
       async finishPhrase() {
         const recorder = this.recorder;
         if (!recorder || recorder.state !== 'recording') return;
@@ -247,36 +246,27 @@ window.__ModuleLoader__.load({
           const wave = await toWave(blob);
           if (this.aborted) { this.busy = false; return; }
           this.onStatus('transcribing');
-          const result = await this.transcribe(wave);
+          const text = await this.transcribe(wave);
           if (this.aborted) { this.busy = false; return; }
-          const phrase = formatPhrase(result, this.prefs.get().punctuation);
+          const phrase = formatPhrase(text, this.prefs.get().punctuation);
           if (phrase !== '') this.onPhrase(phrase);
+          this.onStatus('listening');
         } catch (error) {
           if (!this.aborted) this.onStatus('error:' + (error && error.message ? error.message : String(error)));
         } finally { this.busy = false; }
       }
 
-      /** Stop capture after transcribing the phrase in progress. */
       async stop() {
-        this.aborted = true;
-        clearInterval(this.timer);
-        this.timer = undefined;
         const recorder = this.recorder;
-        if (recorder && recorder.state === 'recording') {
-          this.busy = false;
-          this.aborted = false;
-          await this.finishPhrase();
-          this.aborted = true;
-        }
+        if (recorder && recorder.state === 'recording') await this.finishPhrase();
         this.release();
       }
 
-      /** Drop the recording and release the microphone. */
       release() {
         this.aborted = true;
         clearInterval(this.timer);
         this.timer = undefined;
-        try { if (this.recorder && this.recorder.state === 'recording') this.recorder.stop(); } catch { /* already stopped */ }
+        try { if (this.recorder && this.recorder.state === 'recording') this.recorder.stop(); } catch { /* stopped */ }
         this.recorder = undefined;
         if (this.stream) this.stream.getTracks().forEach((track) => { track.stop(); });
         this.stream = undefined;
@@ -284,6 +274,60 @@ window.__ModuleLoader__.load({
         if (this.context && this.context.state !== 'closed') void this.context.close();
         this.context = undefined;
       }
+    }
+
+    /** Live microphone amplitude history, animated outside React state. */
+    function Waveform({ dictation, label }) {
+      const svg = React.useRef(null);
+      React.useEffect(() => {
+        const element = svg.current;
+        if (!element) return undefined;
+        const bars = Array.from(element.querySelectorAll('line')).reverse().map((line) => ({ line, level: 0 }));
+        let frame = 0;
+        let previous = -Infinity;
+        const draw = (now) => {
+          if (now - previous >= 50) {
+            previous = now;
+            let next = dictation ? dictation.amplitude() : 0;
+            for (const bar of bars) {
+              const previousLevel = bar.level;
+              bar.level = next;
+              next = previousLevel;
+              const height = 1 + Math.min(1, bar.level * 5) * 17;
+              bar.line.setAttribute('y1', String(20 - height));
+              bar.line.setAttribute('y2', String(20 + height));
+            }
+          }
+          frame = requestAnimationFrame(draw);
+        };
+        frame = requestAnimationFrame(draw);
+        return () => { cancelAnimationFrame(frame); };
+      }, [dictation]);
+      return h('svg', { ref: svg, className: 'gvWave', viewBox: '0 0 640 40', preserveAspectRatio: 'none', role: 'img', 'aria-label': label },
+        Array.from({ length: BARS }, (_, index) => h('line', {
+          key: index, x1: index * 8 + 4, x2: index * 8 + 4, y1: 19, y2: 21,
+          stroke: 'currentColor', strokeWidth: 3, strokeLinecap: 'round', opacity: 0.25 + index / 120,
+        })));
+    }
+
+    /** Microphone outline mark, matching the host's trigger icon. */
+    function MicrophoneIcon({ size }) {
+      return h('svg', { viewBox: '0 0 24 24', width: size, height: size, fill: 'none', 'aria-hidden': 'true' },
+        h('rect', { x: 9.25, y: 2.75, width: 5.5, height: 10.5, rx: 2.75, stroke: 'currentColor', strokeWidth: 1.7 }),
+        h('path', { d: 'M5.75 11a6.25 6.25 0 0 0 12.5 0', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round' }),
+        h('path', { d: 'M12 17.25v3.5', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round' }));
+    }
+
+    /** Stop mark: the host's filled rounded square. */
+    function StopIcon({ size }) {
+      return h('svg', { viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': 'true' },
+        h('rect', { x: 7, y: 7, width: 10, height: 10, rx: 2, fill: 'currentColor' }));
+    }
+
+    /** Close mark for cancelling a recording. */
+    function CloseIcon({ size }) {
+      return h('svg', { viewBox: '0 0 24 24', width: size, height: size, fill: 'none', 'aria-hidden': 'true' },
+        h('path', { d: 'M7 7l10 10M17 7L7 17', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' }));
     }
 
     /** A settings switch row drawn with the host's own tokens. */
@@ -327,13 +371,10 @@ window.__ModuleLoader__.load({
             h('div', { className: 'gvPrefDesc' }, t('modelDesc')))));
     }
 
-    /** Shared handle the hotkey uses to drive the mounted microphone row. */
+    /** Shared handle so the hotkey can drive the mounted microphone row. */
     const controller = { toggle: () => {}, mounted: false };
 
-    /**
-     * Composer microphone row: records, cuts phrases at pauses, and inserts
-     * each recognized phrase into the session draft.
-     */
+    /** Composer microphone row in the host's voice-input styling. */
     function VoicePanel(props) {
       const { inputActions, locked, onActiveChange, transcribe, prefs } = props;
       const t = typeof props.t === 'function' ? props.t : (key, vars) => {
@@ -342,23 +383,24 @@ window.__ModuleLoader__.load({
       };
       const [phase, setPhase] = React.useState('idle');
       const [lines, setLines] = React.useState([]);
-      const [status, setStatus] = React.useState('');
+      const [error, setError] = React.useState('');
+      const [status, setStatus] = React.useState('listening');
       const dictation = React.useRef(undefined);
       const expanded = phase !== 'idle';
+
       React.useLayoutEffect(() => {
-        // The composer may omit this callback; a throw here would blank the row.
-        try { if (typeof onActiveChange === 'function') onActiveChange(expanded); } catch (error) { console.warn('[gigaam-voice] onActiveChange failed:', error); }
+        try { if (typeof onActiveChange === 'function') onActiveChange(expanded); } catch (failure) { console.warn('[gigaam-voice] onActiveChange failed:', failure); }
         return () => { try { if (typeof onActiveChange === 'function') onActiveChange(false); } catch { /* ignore */ } };
       }, [expanded, onActiveChange]);
 
       const insert = (text) => {
         if (!inputActions || typeof inputActions.insertText !== 'function') {
-          console.warn('[gigaam-voice] the composer provides no insertText action; transcript kept in the panel')
+          console.warn('[gigaam-voice] the composer provides no insertText action; transcript stays in the panel');
           return false;
         }
         const span = typeof inputActions.captureInsertion === 'function' ? inputActions.captureInsertion() : undefined;
-        try { return inputActions.insertText(text, span) !== false; } catch (error) {
-          console.warn('[gigaam-voice] insertText failed:', error)
+        try { return inputActions.insertText(text, span) !== false; } catch (failure) {
+          console.warn('[gigaam-voice] insertText failed:', failure);
           return false;
         }
       };
@@ -368,62 +410,94 @@ window.__ModuleLoader__.load({
         dictation.current = undefined;
         if (active) await active.stop();
         setPhase('idle');
-        setStatus('');
+        setStatus('listening');
+      };
+
+      const cancel = () => {
+        const active = dictation.current;
+        dictation.current = undefined;
+        if (active) active.release();
+        setPhase('idle');
+        setStatus('listening');
+        setError('');
       };
 
       const start = async () => {
         if (locked || dictation.current) return;
+        setError('');
+        setLines([]);
         const active = new Dictation(async (wave) => await transcribe(wave), prefs);
         active.onPhrase = (phrase) => {
-          setLines((previous) => [...previous.slice(-4), phrase]);
+          setLines((previous) => [...previous.slice(-2), phrase]);
           if (prefs.get().liveDictation) insert(phrase);
         };
         active.onStatus = (value) => {
           if (value === 'transcribing') setStatus('transcribing');
-          else if (value.startsWith('error:')) { setStatus(''); setLines((previous) => [...previous, value.slice(6)]); }
+          else if (value === 'listening') setStatus('listening');
+          else if (value.startsWith('error:')) { setStatus('listening'); setError(t('failed', { message: value.slice(6) })); }
         };
         dictation.current = active;
-        setLines([]);
-        setStatus('');
         setPhase('recording');
+        setStatus('listening');
         try {
           await active.start();
-        } catch (error) {
+        } catch (failure) {
           dictation.current = undefined;
           setPhase('idle');
-          setLines([t('failed', { message: error && error.message ? error.message : String(error) })]);
+          setError(t('failed', { message: failure && failure.message ? failure.message : String(failure) }));
         }
       };
 
       controller.toggle = () => { if (dictation.current) void stop(); else void start(); };
-      React.useEffect(() => { controller.mounted = true; return () => { controller.mounted = false; controller.toggle = () => {}; }; }, []);
+      React.useEffect(() => {
+        controller.mounted = true;
+        return () => { controller.mounted = false; controller.toggle = () => {}; };
+      }, []);
       React.useEffect(() => () => { const active = dictation.current; dictation.current = undefined; if (active) active.release(); }, []);
 
       if (!expanded) {
-        return h('div', { className: 'gvRow' },
+        return h('span', { className: 'gvAnchor' },
           h('button', {
-            type: 'button', className: 'gvBtn', 'aria-label': t('start'), title: t('dictate'),
+            type: 'button', className: 'gvTrigger', title: t('dictate'), 'aria-label': t('start'),
             disabled: locked, onMouseDown: (event) => { event.preventDefault(); }, onClick: () => { void start(); },
-          }, h('svg', { viewBox: '0 0 24 24', width: 18, height: 18, fill: 'none', 'aria-hidden': 'true' },
-            h('rect', { x: 9, y: 3, width: 6, height: 11, rx: 3, fill: 'currentColor' }),
-            h('path', { d: 'M5.5 11a6.5 6.5 0 0 0 13 0', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' }),
-            h('path', { d: 'M12 17.5V21', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' }))));
+          }, h(MicrophoneIcon, { size: 18 })));
       }
 
-      return h('div', { className: 'gvRow', style: { alignItems: 'flex-start' } },
-        h('button', { type: 'button', className: 'gvBtn gvRec', 'aria-label': t('stop'), title: t('stop'), onClick: () => { void stop(); } },
-          h('svg', { viewBox: '0 0 24 24', width: 16, height: 16, 'aria-hidden': 'true' },
-            h('rect', { x: 6, y: 6, width: 12, height: 12, rx: 2, fill: 'currentColor' }))),
-        h('div', { className: 'gvPanel' },
-          h('div', { className: 'gvStatus' }, status === 'transcribing' ? t('transcribing') : t('listening')),
-          lines.length > 0 && h('div', { className: 'gvLines' },
-            lines.map((line, index) => h('div', { key: index, className: 'gvLine' }, line)))));
+      return h('div', { className: 'gvCapture' },
+        h('div', { className: 'gvRow' },
+          h('button', { type: 'button', className: 'gvRound', 'aria-label': t('cancel'), title: t('cancel'), onClick: cancel },
+            h(CloseIcon, { size: 14 })),
+          phase === 'recording' && status === 'listening'
+            ? h(Waveform, { dictation: dictation.current, label: t('listening') })
+            : h('span', { className: 'gvMessage' }, t(status === 'transcribing' ? 'transcribing' : 'listening')),
+          h('button', { type: 'button', className: 'gvRound', 'aria-label': t('stop'), title: t('stop'), onClick: () => { void stop(); } },
+            h(StopIcon, { size: 14 }))),
+        lines.length > 0 && h('div', { className: 'gvLines' },
+          lines.map((line, index) => h('div', { key: index, className: 'gvLine' }, line))),
+        error !== '' && h('div', { className: 'gvError' }, error));
     }
 
     const inject = ['slots', 'locale'];
 
-    /** Post one WAV phrase to the plugin's own local endpoint. */
-    async function transcribeWave(wave, language) {
+    /** Base64 of one recording, for the Remote carrier. */
+    function toBase64(bytes) {
+      let text = '';
+      for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      return btoa(text);
+    }
+
+    /**
+     * Transcribe one WAV phrase. Prefers the speech Remote when a composition
+     * mounts it (the shipped voice-input client does); otherwise posts to this
+     * plugin's own local route, which the Desktop protocol proxies too.
+     */
+    async function transcribeWave(ctx, wave, language) {
+      const speech = ctx.get('remote')?.speech;
+      if (speech !== undefined) {
+        const result = await speech.transcribe({ audioBase64: toBase64(wave), providerId: 'gigaam-local', language });
+        if (result && result.ok === true) return String(result.value.text || '');
+        throw new Error(result && result.error ? result.error.message : 'speech request failed');
+      }
       const response = await fetch('/api/gigaam/transcribe?language=' + encodeURIComponent(language || 'ru'), {
         method: 'POST',
         headers: { 'content-type': 'audio/wav', 'x-gigaam-client': '1' },
@@ -439,15 +513,11 @@ window.__ModuleLoader__.load({
       ctx.effect(() => ctx.locale.register(NS, LOCALES), 'gigaam-voice: dictionaries');
       const t = ctx.locale.bind(NS);
       const prefs = createPrefsStore();
-      // Visible in DevTools: confirms which version of this module the page loaded.
-      console.info('[gigaam-voice] client ready (v0.2.1)');
+      console.info('[gigaam-voice] client ready (v0.3.0)');
 
       ctx.slots.inject('conversation.input.activity', () => ctx.slots.register({
         name: 'conversation.input.activity', locale: NS,
-        inject: () => ({
-          prefs,
-          transcribe: async (wave) => await transcribeWave(wave, 'ru'),
-        }),
+        inject: () => ({ prefs, transcribe: async (wave) => await transcribeWave(ctx, wave, 'ru') }),
       }, VoicePanel));
 
       ctx.slots.inject('settings.section', () => ctx.slots.register({
