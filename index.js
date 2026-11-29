@@ -49,6 +49,34 @@ const COMMA_BEFORE = ['но ', 'а ', 'что ', 'чтобы ', 'потому ч
   'и ', 'или ', 'чтобы ', 'пока ', 'хотя ', 'поэтому ', 'потом ', 'потомучто ']
 
 /**
+ * Domain vocabulary the acoustic model mis-hears because it is not native
+ * Russian: "хат-кей" for hotkey, "деп-сик" for DeepSeek, and so on.
+ */
+const WORD_FIXES = [
+  [/\bхат[\s-]?кей(с|сов|сами|ы)?\b/gi, (match) => match.replace(/^хат/i, 'хот')],
+  [/\bхот[\s-]?кей(с|сов|ами)?\b/gi, (match) => match.replace(/[\s-]/g, '')],
+  [/\bдеп[\s-]?сик\b/gi, 'DeepSeek'],
+  [/\bдип[\s-]?сик\b/gi, 'DeepSeek'],
+  [/\bдипсик\b/gi, 'DeepSeek'],
+  [/\bгига\s?чат\b/gi, 'GigaChat'],
+  [/\bгига\s?ам\b/gi, 'GigaAM'],
+  [/\bфлаттер\b/gi, 'Flutter'],
+  [/\bгитхаб\b/gi, 'GitHub'],
+  [/\bдокер\b/gi, 'Docker'],
+  [/\bшерпа[\s-]?оннкс\b/gi, 'sherpa-onnx'],
+]
+
+/**
+ * Repair known vocabulary confusions in one recognized segment.
+ * @param text - raw recognizer output.
+ */
+function fixWords(text) {
+  let out = String(text || '')
+  for (const [pattern, replacement] of WORD_FIXES) out = out.replace(pattern, replacement)
+  return out
+}
+
+/**
  * Give one sentence its shape: a leading capital, commas before frequent
  * conjunctions, and a closing period. The v2 CTC model emits bare lowercase
  * text without punctuation, so this runs on the Host for every consumer.
@@ -56,7 +84,7 @@ const COMMA_BEFORE = ['но ', 'а ', 'что ', 'чтобы ', 'потому ч
  * @param enabled - deployment switch; false returns the text unchanged.
  */
 function punctuateSentence(text, enabled) {
-  const clean = String(text || '').replace(/\s+/g, ' ').trim()
+  const clean = fixWords(String(text || '')).replace(/\s+/g, ' ').trim()
   if (!enabled || clean === '') return clean
   let out = clean.charAt(0).toUpperCase() + clean.slice(1)
   for (const word of COMMA_BEFORE) {

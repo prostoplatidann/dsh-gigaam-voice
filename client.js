@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
       punctuation: false,
       minPauseMs: 700,
       collapsed: false,
+      wholeClip: false,
       hotkeyStart: 'Ctrl+Shift+M',
       hotkeyStop: 'Ctrl+Shift+Space',
       hotkeySend: 'Ctrl+Shift+Enter',
@@ -36,6 +37,7 @@ window.__ModuleLoader__.load({
       collapse: 'Свернуть',
       expand: 'Развернуть',
       punctuation: 'Знаки препинания',
+      wholeClip: 'Весь фрагмент целиком',
       hotkeyStart: 'Начать',
       hotkeyStop: 'Закончить',
       hotkeySend: 'Распознать и отправить',
@@ -140,9 +142,35 @@ window.__ModuleLoader__.load({
 
     const COMMA_BEFORE = ['но', 'а', 'что', 'чтобы', 'потому что', 'который', 'которая', 'которые', 'если', 'когда', 'или', 'пока', 'хотя', 'поэтому'];
 
+    /**
+     * Words the acoustic model reliably mis-hears because they are not native
+     * Russian vocabulary. Applied as whole-word replacements after recognition.
+     */
+    const WORD_FIXES = [
+      [/\bхат[\s-]?кей(?:с|с|сов|сами)?\b/gi, (match) => match.replace(/хат/i, 'хот')],
+      [/\bхот[\s-]?кей\b/gi, 'хоткей'],
+      [/\bдеп[\s-]?сик\b/gi, 'DeepSeek'],
+      [/\bдип[\s-]?сик\b/gi, 'DeepSeek'],
+      [/\bгига\s?чат\b/gi, 'GigaChat'],
+      [/\bгига\s?ам\b/gi, 'GigaAM'],
+      [/\bшерпа\s?оннкс\b/gi, 'sherpa-onnx'],
+      [/\bфлаттер\b/gi, 'Flutter'],
+      [/\bдокер\b/gi, 'Docker'],
+      [/\bгитхаб\b/gi, 'GitHub'],
+      [/\bкоммит\b/gi, 'коммит'],
+      [/\bрепозиторий\b/gi, 'репозиторий'],
+    ];
+
+    /** Apply the domain vocabulary fixes to one recognized phrase. */
+    function fixWords(text) {
+      let out = String(text || '');
+      for (const [pattern, replacement] of WORD_FIXES) out = out.replace(pattern, replacement);
+      return out;
+    }
+
     /** Fallback punctuation for models that emit bare lowercase text. */
     function formatPhrase(text, punctuation) {
-      const clean = String(text || '').replace(/\s+/g, ' ').trim();
+      const clean = fixWords(text).replace(/\s+/g, ' ').trim();
       if (clean === '' || !punctuation) return clean;
       let out = clean.charAt(0).toUpperCase() + clean.slice(1);
       for (const word of COMMA_BEFORE) {
@@ -206,6 +234,9 @@ window.__ModuleLoader__.load({
       /** Cut a phrase only after real speech is followed by a pause. */
       monitor() {
         if (this.aborted || this.busy) return;
+        // Whole-clip mode keeps one recorder until the user stops: the model then
+        // sees the full context and returns one punctuated passage.
+        if (this.prefs.get().wholeClip === true) return;
         const level = this.amplitude();
         this.level = level;
         if (level > 0.01) {
@@ -519,6 +550,12 @@ window.__ModuleLoader__.load({
               onChange: (event) => { prefs.set({ punctuation: event.target.checked }); },
             }),
             RU.punctuation),
+          h('label', { className: 'gvSetting' },
+            h('input', {
+              type: 'checkbox', checked: settings.wholeClip === true,
+              onChange: (event) => { prefs.set({ wholeClip: event.target.checked }); },
+            }),
+            RU.wholeClip),
           ...hotkeyFields.map(([field, label]) => hotkeyRow(field, label)))
         : null;
 
@@ -588,23 +625,18 @@ window.__ModuleLoader__.load({
       return btoa(text);
     }
 
-    /** Prefer the speech Remote; fall back to this plugin's own local route. */
+    /**
+     * Prefer the speech Remote the Voice Input bundle mounts. The nested path is
+     * injected as its own service, so `ctx.remote.speech` is the only safe
+     * access: touching `ctx.remote` alone throws "without inject".
+     */
     function createTranscriber(ctx) {
       return async (wave) => {
-        const speech = ctx.remote && ctx.remote.speech;
-        if (speech !== undefined) {
-          const result = await speech.transcribe({ audioBase64: toBase64(wave), providerId: 'gigaam-local', language: 'ru' });
-          if (result && result.ok === true) return String(result.value.text || '');
-          throw new Error(result && result.error ? result.error.message : 'speech request failed');
-        }
-        const response = await fetch('/api/gigaam/transcribe?language=ru', {
-          method: 'POST',
-          headers: { 'content-type': 'audio/wav', 'x-gigaam-client': '1' },
-          body: wave,
+        const result = await ctx.remote.speech.transcribe({
+          audioBase64: toBase64(wave), providerId: 'gigaam-local', language: 'ru',
         });
-        const value = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(value && value.error ? value.error : 'HTTP ' + response.status);
-        return String(value.text || '');
+        if (result && result.ok === true) return String(result.value.text || '');
+        throw new Error(result && result.error ? result.error.message : 'speech request failed');
       };
     }
 
