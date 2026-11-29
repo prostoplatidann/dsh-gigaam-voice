@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-speech-to-text-gigaam",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "private": true,
   "description": "DSH plugin: локальное распознавание русской речи GigaAM-v2 (Сбер) через sherpa-onnx — провайдер для штатной кнопки голосового ввода плюс панель живой диктовки.",
   "license": "MIT",
