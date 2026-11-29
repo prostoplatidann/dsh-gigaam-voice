@@ -29,19 +29,27 @@ window.__ModuleLoader__.load({
       hide: 'Свернуть',
     };
 
-    // Card chrome copied from the composer's own surface tokens.
+    // Card chrome mirrors the composer card: same width cap, radius, surface,
+    // hairline stroke and elevation, so the panel reads as a second panel.
     const CSS = [
-      '.gvCard{box-sizing:border-box;width:100%;display:flex;flex-direction:column;gap:8px;',
-      'padding:10px 12px;border:0.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-panel);',
+      '.gvCard{box-sizing:border-box;width:100%;max-width:var(--dsh-composer-card-max-width);',
+      'margin:0 auto;display:flex;flex-direction:column;gap:8px;padding:10px 12px;',
+      'border:0.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-panel);',
       'background:var(--dsw-specific-input-major);box-shadow:var(--dsw-elevation-soft)}',
-      '.gvHead{display:flex;align-items:center;gap:10px;min-width:0}',
-      '.gvRound{width:28px;height:28px;padding:0;border:0;border-radius:50%;flex:none;display:inline-flex;',
-      'align-items:center;justify-content:center;background:var(--dsw-specific-selector);',
-      'color:var(--dsw-alias-label-secondary);cursor:pointer;transition:background .15s ease}',
-      '@media (hover:hover){.gvRound:hover{background:var(--dsw-alias-interactive-bg-hover-solid);',
+      '.gvHead{display:flex;align-items:center;gap:8px;min-width:0}',
+      '.gvPill{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border:0;',
+      'border-radius:9999px;flex:none;background:var(--dsw-specific-selector);',
+      'color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:16px;cursor:pointer;',
+      'transition:background .15s ease,color .15s ease}',
+      '@media (hover:hover){.gvPill:hover{background:var(--dsw-alias-interactive-bg-hover-solid);',
       'color:var(--dsw-alias-label-primary)}}',
-      '.gvRound:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:1px}',
-      '.gvTitle{font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary);white-space:nowrap}',
+      '.gvPill:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:1px}',
+      '.gvIcon{width:26px;height:26px;padding:0;border:0;border-radius:8px;flex:none;display:inline-flex;',
+      'align-items:center;justify-content:center;background:transparent;',
+      'color:var(--dsw-alias-label-tertiary);cursor:pointer}',
+      '@media (hover:hover){.gvIcon:hover{background:var(--dsw-alias-interactive-bg-hover);',
+      'color:var(--dsw-alias-label-primary)}}',
+      '.gvIcon:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:1px}',
       '.gvGrow{flex:1;min-width:0}',
       '.gvWave{display:block;flex:1;width:0;height:22px;min-width:40px;color:var(--dsw-alias-label-secondary)}',
       '.gvText{font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary);',
@@ -331,29 +339,38 @@ window.__ModuleLoader__.load({
       if (prefs.get().visible === false) return null;
 
       const recording = phase === 'recording';
+      const sliders = h('svg', { viewBox: '0 0 24 24', width: 14, height: 14, fill: 'none', 'aria-hidden': 'true' },
+        h('path', { d: 'M4 8h10M18 8h2M4 16h2M10 16h10', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round' }),
+        h('circle', { cx: 16, cy: 8, r: 2, stroke: 'currentColor', strokeWidth: 1.9 }),
+        h('circle', { cx: 8, cy: 16, r: 2, stroke: 'currentColor', strokeWidth: 1.9 }));
       return h('div', { className: 'gvCard' },
         h('div', { className: 'gvHead' },
-          h('button', {
-            type: 'button', className: 'gvRound',
-            'aria-label': recording ? RU.stop : RU.start,
-            title: recording ? RU.stop : RU.start,
-            onClick: () => { if (recording) void stop(); else void start(); },
-          }, recording ? h(StopIcon) : h(MicrophoneIcon)),
+          recording
+            ? h('button', {
+              type: 'button', className: 'gvPill',
+              'aria-label': RU.stop, title: RU.stop,
+              onClick: () => { void stop(); },
+            }, h(StopIcon), RU.stop)
+            : h('button', {
+              type: 'button', className: 'gvPill',
+              'aria-label': RU.start, title: RU.start,
+              onClick: () => { void start(); },
+            }, h(MicrophoneIcon), RU.title),
           recording && status === 'listening'
             ? h(Waveform, { dictation: dictation.current })
-            : h('span', { className: 'gvTitle gvGrow' }, status === 'transcribing' ? RU.transcribing : RU.title),
+            : h('span', { className: 'gvGrow' }),
           h('button', {
-            type: 'button', className: 'gvRound', 'aria-label': RU.settings, title: RU.settings,
+            type: 'button', className: 'gvIcon', 'aria-label': RU.settings, title: RU.settings,
             onClick: () => { setShowSettings((value) => !value); },
-          }, h('svg', { viewBox: '0 0 24 24', width: 13, height: 13, fill: 'none', 'aria-hidden': 'true' },
-            h('circle', { cx: 12, cy: 12, r: 3, stroke: 'currentColor', strokeWidth: 1.9 }),
-            h('path', { d: 'M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6L18 18M18 6l-1.4 1.4M7.4 16.6L6 18', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round' })),
+          }, sliders),
           h('button', {
-            type: 'button', className: 'gvRound', 'aria-label': RU.hide, title: RU.hide,
+            type: 'button', className: 'gvIcon', 'aria-label': RU.hide, title: RU.hide,
             onClick: () => { prefs.set({ visible: false }); },
-          }, h('svg', { viewBox: '0 0 24 24', width: 13, height: 13, fill: 'none', 'aria-hidden': 'true' },
-            h('path', { d: 'M6 9l6 6 6-6', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round' }))))),
-        text !== '' && h('div', { className: 'gvText' }, text),        text === '' && error === '' && !showSettings && h('div', { className: 'gvHint' }, RU.hint),
+          }, h('svg', { viewBox: '0 0 24 24', width: 14, height: 14, fill: 'none', 'aria-hidden': 'true' },
+            h('path', { d: 'M6 9l6 6 6-6', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round' })))),
+        status === 'transcribing' && h('div', { className: 'gvHint' }, RU.transcribing),
+        text !== '' && h('div', { className: 'gvText' }, text),
+        text === '' && error === '' && !showSettings && !recording && h('div', { className: 'gvHint' }, RU.hint),
         warn !== '' && h('div', { className: 'gvHint' }, warn),
         error !== '' && h('div', { className: 'gvError' }, error),
         showSettings && h('div', { className: 'gvSettings' },
