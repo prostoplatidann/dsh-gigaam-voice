@@ -14,14 +14,18 @@ window.__ModuleLoader__.load({
     const PREFS_KEY = 'dsh.gigaam-voice.prefs';
     const DEFAULT_PREFS = {
       punctuation: false,
-      minPauseMs: 550,
+      minPauseMs: 800,
       silenceThreshold: 0.01,
       deviceId: '',
       collapsed: false,
       wholeClip: false,
+      finalPass: true,
+      polish: true,
+      noiseSuppression: false,
       hotkeyStart: 'Ctrl+Shift+M',
       hotkeyStop: 'Ctrl+Shift+Space',
       hotkeySend: 'Ctrl+Shift+Enter',
+      prefsVersion: 2,
     };
 
     const RU = {
@@ -31,7 +35,7 @@ window.__ModuleLoader__.load({
       transcribing: 'Распознаю…',
       stop: 'Готово',
       start: 'Диктовать',
-      hint: 'Текст появится здесь по фразам и сразу попадёт в поле ввода.',
+      hint: 'Черновик наполняется по фразам; после остановки фрагмент перепроверяется целиком и заменяется.',
       noMic: 'Микрофон недоступен в этом окне',
       noInsert: 'Поле ввода недоступно — текст остаётся здесь',
       failed: 'Ошибка: {message}',
@@ -40,6 +44,11 @@ window.__ModuleLoader__.load({
       expand: 'Развернуть',
       punctuation: 'Знаки препинания',
       wholeClip: 'Весь фрагмент целиком',
+      finalPass: 'Финальная проверка целиком',
+      polish: 'Правка мини-моделью',
+      noise: 'Подавление шума',
+      finalCheck: 'Перепроверяю фрагмент…',
+      polishing: 'Правка текста…',
       microphone: 'Микрофон',
       microphoneDefault: 'Системный по умолчанию',
       pause: 'Пауза, мс',
@@ -103,7 +112,12 @@ window.__ModuleLoader__.load({
         const raw = window.localStorage.getItem(PREFS_KEY);
         if (!raw) return { ...DEFAULT_PREFS };
         const parsed = JSON.parse(raw);
-        return { ...DEFAULT_PREFS, ...(parsed && typeof parsed === 'object' ? parsed : {}) };
+        const merged = { ...DEFAULT_PREFS, ...(parsed && typeof parsed === 'object' ? parsed : {}) };
+        if (parsed && parsed.prefsVersion === undefined) {
+          // v1 prefs: lift the tighter phrase pause to the calmer default.
+          if (merged.minPauseMs === 550) merged.minPauseMs = 800;
+        }
+        return merged;
       } catch { return { ...DEFAULT_PREFS }; }
     }
 
@@ -137,7 +151,7 @@ window.__ModuleLoader__.load({
       return bytes;
     }
 
-    async function toWave(blob) {
+    async function decodeToSamples(blob) {
       const context = new AudioContext();
       try {
         const decoded = await context.decodeAudioData(await blob.arrayBuffer());
@@ -148,7 +162,7 @@ window.__ModuleLoader__.load({
         source.connect(offline.destination);
         source.start();
         const rendered = await offline.startRendering();
-        return encodeWave(rendered.getChannelData(0));
+        return rendered.getChannelData(0).slice();
       } finally { void context.close(); }
     }
 
@@ -165,6 +179,11 @@ window.__ModuleLoader__.load({
       [/\bдип[\s-]?сик\b/gi, 'DeepSeek'],
       [/\bгига\s?чат\b/gi, 'GigaChat'],
       [/\bгига\s?ам\b/gi, 'GigaAM'],
+      [/\bгигам\b/gi, 'GigaAM'],
+      [/\bгига\s?эм\b/gi, 'GigaAM'],
+      [/\bгига\s?им\b/gi, 'GigaAM'],
+      [/\bгига\s?м\b/gi, 'GigaAM'],
+      [/\bкига\s?(?:ам|эм|им|амм)?\b/gi, 'GigaAM'],
       [/\bшерпа\s?оннкс\b/gi, 'sherpa-onnx'],
       [/\bфлаттер\b/gi, 'Flutter'],
       [/\bдокер\b/gi, 'Docker'],
@@ -178,6 +197,20 @@ window.__ModuleLoader__.load({
       let out = String(text || '');
       for (const [pattern, replacement] of WORD_FIXES) out = out.replace(pattern, replacement);
       return out;
+    }
+
+    /** Join one batch of phrase samples with short silence gaps between them. */
+    function concatWithGaps(list, gap) {
+      let total = 0;
+      for (const samples of list) total += samples.length;
+      total += gap * Math.max(0, list.length - 1);
+      const joined = new Float32Array(total);
+      let at = 0;
+      for (const samples of list) {
+        joined.set(samples, at);
+        at += samples.length + gap;
+      }
+      return joined;
     }
 
     /** Fallback punctuation for models that emit bare lowercase text. */
@@ -200,11 +233,12 @@ window.__ModuleLoader__.load({
      * is still being recognized is therefore captured, not lost.
      */
     class Dictation {
-      constructor(transcribe, prefs, onPhrase, onStatus) {
+      constructor(transcribe, prefs, onPhrase, onStatus, onFinal) {
         this.transcribe = transcribe;
         this.prefs = prefs;
         this.onPhrase = onPhrase;
         this.onStatus = onStatus;
+        this.onFinal = onFinal;
         this.samples = new Float32Array(512);
         this.silenceMs = 0;
         this.speaking = false;
@@ -213,6 +247,9 @@ window.__ModuleLoader__.load({
         this.phrase = undefined;
         this.pending = 0;
         this.queue = Promise.resolve();
+        this.recorded = [];
+        this.inserted = '';
+        this.usedWholeClip = false;
       }
 
       async start() {
@@ -223,7 +260,7 @@ window.__ModuleLoader__.load({
         this.stream = await navigator.mediaDevices.getUserMedia({
           audio: {
             echoCancellation: true,
-            noiseSuppression: true,
+            noiseSuppression: this.prefs.get().noiseSuppression === true,
             ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
           },
           video: false,
@@ -233,6 +270,9 @@ window.__ModuleLoader__.load({
         this.analyser = this.context.createAnalyser();
         this.analyser.fftSize = 512;
         this.context.createMediaStreamSource(this.stream).connect(this.analyser);
+        this.usedWholeClip = this.prefs.get().wholeClip === true;
+        this.recorded = [];
+        this.inserted = '';
         this.openPhrase();
         this.timer = setInterval(() => { this.monitor(); }, 100);
       }
@@ -316,10 +356,15 @@ window.__ModuleLoader__.load({
         const blob = new Blob(chunks, { type: mimeType || 'audio/webm' });
         if (blob.size < 400) return;
         try {
-          const wave = await toWave(blob);
+          const samples = await decodeToSamples(blob);
+          this.recorded.push(samples);
+          const wave = encodeWave(samples);
           const raw = await this.transcribe(wave);
           const phrase = formatPhrase(raw, this.prefs.get().punctuation);
-          if (phrase !== '') this.onPhrase(phrase);
+          if (phrase !== '') {
+            this.inserted += (this.inserted === '' ? '' : ' ') + phrase;
+            this.onPhrase(phrase);
+          }
         } catch (error) {
           this.onStatus('error:' + (error && error.message ? error.message : String(error)));
         }
@@ -341,6 +386,59 @@ window.__ModuleLoader__.load({
         }
         this.release();
         await this.queue;
+        try { await this.finishPass(); } catch (error) {
+          this.onStatus('error:' + (error && error.message ? error.message : String(error)));
+        }
+      }
+
+      /**
+       * Final pass: re-transcribe the whole session clip in large batches so
+       * the recognizer sees full context, then hand the result — optionally
+       * polished by the local corrector model — to the caller.
+       */
+      async finishPass() {
+        if (this.aborted || this.prefs.get().finalPass !== true) return;
+        const hasText = this.inserted !== '';
+        const parts = this.usedWholeClip ? [] : this.recorded.filter((samples) => samples.length > 0);
+        if (parts.length === 0 && !(this.usedWholeClip && hasText)) return;
+        this.onStatus('finalCheck');
+        let whole = this.usedWholeClip ? this.inserted : '';
+        if (!this.usedWholeClip) {
+          const batchBytes = 3_200_000;
+          let current = [];
+          let currentBytes = 44;
+          const flushBatch = async () => {
+            if (current.length === 0) return;
+            const samples = concatWithGaps(current, Math.round(0.15 * 16000));
+            current = [];
+            currentBytes = 44;
+            const text = await this.transcribe(encodeWave(samples));
+            whole += (whole === '' ? '' : ' ') + String(text || '').trim();
+          };
+          for (const samples of parts) {
+            const bytes = 44 + samples.length * 2;
+            if (currentBytes + bytes > batchBytes) await flushBatch();
+            current.push(samples);
+            currentBytes += bytes;
+          }
+          await flushBatch();
+          whole = whole.trim();
+        }
+        if (whole === '') return;
+        let final = whole;
+        if (this.prefs.get().polish === true) {
+          this.onStatus('polishing');
+          try {
+            const response = await fetch('/api/gigaam/correct', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', 'x-gigaam-client': '1' },
+              body: JSON.stringify({ text: whole }),
+            });
+            const value = await response.json().catch(() => ({}));
+            if (response.ok && value && typeof value.text === 'string' && value.text.trim() !== '') final = value.text.trim();
+          } catch { /* fall back to the whole-pass text */ }
+        }
+        if (final !== this.inserted) this.onFinal?.(final);
       }
 
       release() {
@@ -516,10 +614,19 @@ window.__ModuleLoader__.load({
           },
           (value) => {
             if (value === 'transcribing') setStatus('transcribing');
+            else if (value === 'finalCheck') setStatus('finalCheck');
+            else if (value === 'polishing') setStatus('polishing');
             else if (value === 'listening') setStatus('listening');
             else if (value.startsWith('error:')) {
               setStatus('listening');
               setError(RU.failed.replace('{message}', value.slice(6)));
+            }
+          },
+          (finalText) => {
+            // The polished whole-pass text replaces the live draft.
+            if (!inputActions || typeof inputActions.setDraft !== 'function') return;
+            try { inputActions.setDraft(finalText); } catch (failure) {
+              console.warn('[gigaam-voice] setDraft failed:', failure);
             }
           },
         );
@@ -574,9 +681,11 @@ window.__ModuleLoader__.load({
         h('circle', { cx: 8, cy: 16, r: 2, stroke: 'currentColor', strokeWidth: 1.9 }));
 
       const statusText = status === 'transcribing' ? RU.transcribing
-        : status === 'listening' ? RU.listening
-          : status === 'starting' ? RU.starting
-            : RU.idle;
+        : status === 'finalCheck' ? RU.finalCheck
+          : status === 'polishing' ? RU.polishing
+            : status === 'listening' ? RU.listening
+              : status === 'starting' ? RU.starting
+                : RU.idle;
 
       const hotkeyFields = [
         ['hotkeyStart', RU.hotkeyStart],
@@ -608,6 +717,24 @@ window.__ModuleLoader__.load({
               onChange: (event) => { prefs.set({ wholeClip: event.target.checked }); },
             }),
             RU.wholeClip),
+          h('label', { className: 'gvSetting' },
+            h('input', {
+              type: 'checkbox', checked: settings.finalPass === true,
+              onChange: (event) => { prefs.set({ finalPass: event.target.checked }); },
+            }),
+            RU.finalPass),
+          h('label', { className: 'gvSetting' },
+            h('input', {
+              type: 'checkbox', checked: settings.polish === true,
+              onChange: (event) => { prefs.set({ polish: event.target.checked }); },
+            }),
+            RU.polish),
+          h('label', { className: 'gvSetting' },
+            h('input', {
+              type: 'checkbox', checked: settings.noiseSuppression === true,
+              onChange: (event) => { prefs.set({ noiseSuppression: event.target.checked }); },
+            }),
+            RU.noise),
           h('div', { className: 'gvSetting' },
             h('span', null, RU.microphone),
             h('select', {
@@ -741,7 +868,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(NS, { ru: RU, en: RU }), 'gigaam-voice: dictionaries');
         const prefs = createPrefsStore();
         const transcribe = createTranscriber(ctx);
-        console.info('[gigaam-voice] card ready (v0.9.0)');
+        console.info('[gigaam-voice] card ready (v1.1.0)');
 
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
           name: 'conversation.input.dock', id: 'gigaam-voice', order: 10, locale: NS,

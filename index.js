@@ -5,7 +5,7 @@
  * subprocess that serves serial transcriptions over an authenticated loopback port.
  */
 import { randomBytes } from 'node:crypto'
-import { statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -43,6 +43,13 @@ const DEFAULTS = {
   maxLogBytes: 65_536,
   maxResponseBytes: 128 * 1024,
   punctuation: true,
+  correctionsFile: 'corrections.txt',
+  correctorFile: 'corrector/Qwen3-1.7B-Q8_0.gguf',
+  correctorEnabled: true,
+  correctorThreads: 0,
+  correctorContextSize: 4096,
+  correctorTimeoutMs: 120_000,
+  correctorIdleMs: 600_000,
 }
 
 const COMMA_BEFORE = ['но ', 'а ', 'что ', 'чтобы ', 'потому что ', 'который ', 'которая ', 'которые ', 'если ', 'когда ',
@@ -60,11 +67,18 @@ const WORD_FIXES = [
   [/\bдипсик\b/gi, 'DeepSeek'],
   [/\bгига\s?чат\b/gi, 'GigaChat'],
   [/\bгига\s?ам\b/gi, 'GigaAM'],
+  [/\bгигам\b/gi, 'GigaAM'],
+  [/\bгига\s?эм\b/gi, 'GigaAM'],
+  [/\bгига\s?им\b/gi, 'GigaAM'],
+  [/\bгига\s?м\b/gi, 'GigaAM'],
+  [/\bкига\s?(?:ам|эм|им|амм)?\b/gi, 'GigaAM'],
   [/\bфлаттер\b/gi, 'Flutter'],
   [/\bгитхаб\b/gi, 'GitHub'],
   [/\bдокер\b/gi, 'Docker'],
   [/\bшерпа[\s-]?оннкс\b/gi, 'sherpa-onnx'],
 ]
+
+let fileFixes = []
 
 /**
  * Repair known vocabulary confusions in one recognized segment.
@@ -72,8 +86,42 @@ const WORD_FIXES = [
  */
 function fixWords(text) {
   let out = String(text || '')
-  for (const [pattern, replacement] of WORD_FIXES) out = out.replace(pattern, replacement)
+  for (const [pattern, replacement] of [...WORD_FIXES, ...fileFixes]) out = out.replace(pattern, replacement)
   return out
+}
+
+/** Escape one literal word for embedding into a corrections-file pattern. */
+function escapeRegExp(word) {
+  return word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+let correctionsStamp = -1
+
+/**
+ * Read the user-editable corrections file from the model directory: one
+ * `wrong = right` pair per line, `#` comments. Reread only when the file
+ * changes on disk, so edits apply without a restart.
+ */
+function loadCorrections(dataRoot, file) {
+  let stamp = -1
+  try { stamp = statSync(join(dataRoot, file)).mtimeMs } catch { stamp = -1 }
+  if (stamp === correctionsStamp) return
+  correctionsStamp = stamp
+  fileFixes = []
+  if (stamp < 0) return
+  try {
+    const lines = readFileSync(join(dataRoot, file), 'utf8').split(/\r?\n/)
+    for (const raw of lines) {
+      const line = raw.trim()
+      if (line === '' || line.startsWith('#')) continue
+      const at = line.indexOf('=')
+      if (at < 1) continue
+      const wrong = line.slice(0, at).trim()
+      const right = line.slice(at + 1).trim()
+      if (wrong === '' || right === '') continue
+      fileFixes.push([new RegExp('(^|[^\\p{L}])' + escapeRegExp(wrong) + '(?=[^\\p{L}]|$)', 'giu'), (match, lead) => lead + right])
+    }
+  } catch { fileFixes = [] }
 }
 
 /**
@@ -258,6 +306,14 @@ class GigaamWorker {
       minSilenceSeconds: this.config.minSilenceSeconds,
       vadOnsetPaddingSeconds: this.config.vadOnsetPaddingSeconds,
       maxAudioBytes: this.config.maxAudioBytes,
+      corrector: this.config.correctorEnabled ? {
+        model: this.filePath(this.config.correctorFile),
+        fallbackDir: join(this.config.dataRoot, 'corrector'),
+        threads: this.config.correctorThreads,
+        contextSize: this.config.correctorContextSize,
+        timeoutMs: this.config.correctorTimeoutMs,
+        idleMs: this.config.correctorIdleMs,
+      } : undefined,
     }
     const handle = this.ctx.subprocess.spawn({
       argv: [process.execPath, workerPath, JSON.stringify(payload)],
@@ -319,6 +375,7 @@ class GigaamWorker {
   }
 
   async execute(input, signal) {
+    loadCorrections(this.config.dataRoot, this.config.correctionsFile)
     const phase = this.state.phase
     if (phase !== 'ready' && phase !== 'standby') throw new Error('Подготовьте локальный GigaAM-провайдер перед записью')
     try {
@@ -347,6 +404,39 @@ class GigaamWorker {
       this.publish({ phase: 'standby' })
       throw error
     }
+  }
+
+  /** Vocabulary handed to the corrector model as authoritative names. */
+  correctorGlossary() {
+    const names = []
+    for (const [, replacement] of [...WORD_FIXES, ...fileFixes]) {
+      if (typeof replacement !== 'string' || replacement === '') continue
+      if (!names.includes(replacement)) names.push(replacement)
+    }
+    return names
+  }
+
+  /** Polish one transcript fragment with the local corrector model. */
+  async correct(input, signal) {
+    if (!this.config.correctorEnabled) throw new Error('Правка текста отключена')
+    return await this.enqueue(async (combined) => await this.executeCorrect(input, combined), signal)
+  }
+
+  async executeCorrect(input, signal) {
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(this.config.correctorTimeoutMs)])
+    const worker = await this.start(bounded)
+    const response = await fetch(`${worker.url}/correct`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${worker.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: String(input?.text ?? ''), glossary: this.correctorGlossary() }),
+      signal: bounded,
+    })
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    if (bytes.length > this.config.maxResponseBytes) throw new Error('Corrector response exceeded its byte limit')
+    const value = JSON.parse(new TextDecoder().decode(bytes))
+    if (!response.ok) throw new Error(String(value?.error ?? `GigaAM worker failed: ${response.status}`))
+    bounded.throwIfAborted()
+    return { text: String(value.text ?? ''), inferenceSeconds: Number(value.inferenceSeconds ?? 0) }
   }
 
   async stop() {
@@ -381,6 +471,7 @@ export function apply(ctx, config) {
     if (!isAbsolute(path)) throw new Error(`GigaAM paths must be absolute: ${path}`)
   }
   const worker = new GigaamWorker(ctx, c)
+  loadCorrections(c.dataRoot, c.correctionsFile)
   ctx.effect(() => {
     const unregister = ctx.speechToText.register({
       info: {
@@ -441,5 +532,30 @@ export function apply(ctx, config) {
         }
       },
     }), 'gigaam-local: transcription route')
+    scope.effect(() => scope.webServer.register({
+      kind: 'exact',
+      path: '/api/gigaam/correct',
+      handler: async (request, response) => {
+        const reply = (status, value) => {
+          response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+          response.end(JSON.stringify(value))
+        }
+        if (request.method !== 'POST') { request.resume(); reply(405, { error: 'Method not allowed' }); return }
+        if (request.headers['x-gigaam-client'] !== '1') { request.resume(); reply(403, { error: 'Forbidden' }); return }
+        const length = Number(request.headers['content-length'])
+        if (!Number.isSafeInteger(length) || length < 2 || length > 512 * 1024) {
+          request.resume(); reply(413, { error: 'Недопустимый размер запроса' }); return
+        }
+        try {
+          const chunks = []
+          for await (const chunk of request) chunks.push(chunk)
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+          const signal = AbortSignal.timeout(c.correctorTimeoutMs)
+          reply(200, await worker.correct({ text: typeof parsed?.text === 'string' ? parsed.text : '' }, signal))
+        } catch (error) {
+          reply(500, { error: error instanceof Error ? error.message : String(error) })
+        }
+      },
+    }), 'gigaam-local: correction route')
   })
 }

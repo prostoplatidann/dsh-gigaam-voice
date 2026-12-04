@@ -8,6 +8,7 @@
 import { createRequire } from 'node:module'
 import { createServer } from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
+import { polish } from './corrector.js'
 
 const payload = JSON.parse(process.argv[2])
 const token = process.env.DSH_SPEECH_TOKEN ?? ''
@@ -24,6 +25,7 @@ const vadThreshold = Number(payload.vadThreshold ?? 0.5)
 const minSpeechSeconds = Number(payload.minSpeechSeconds ?? 0.25)
 const minSilenceSeconds = Number(payload.minSilenceSeconds ?? 0.5)
 const vadOnsetPaddingSeconds = Number(payload.vadOnsetPaddingSeconds ?? 0.3)
+const corrector = payload.corrector ?? null
 
 /** GigaAM ships Russian and English; the CTC head itself needs no language hint. */
 const acceptedLanguages = new Set(['ru', 'en', 'auto', ''])
@@ -68,25 +70,25 @@ function transcribe(audio, language) {
   detector.reset()
   const started = performance.now()
   const texts = []
-  // Silero cannot back-date the first segment of a cold detector, so it reports a start index
-  // several frames after speech actually began; restore that dropped onset from the recording.
+  // Silero back-dates segment starts only within its own window, so onsets
+  // may be reported late; restore each segment's dropped onset from the
+  // recording. Padding never crosses the previous segment's end, so a word
+  // is never handed to the recognizer twice.
   const onsetPadding = Math.round(vadOnsetPaddingSeconds * 16000)
-  let isFirstSegment = true
+  let previousEnd = -1
   const drain = () => {
     while (!detector.isEmpty()) {
       // Electron's V8 memory cage requires copied native buffers, including VAD output.
       const segment = detector.front(false)
       let speech = segment.samples
-      if (isFirstSegment) {
-        isFirstSegment = false
-        const from = Math.max(0, segment.start - onsetPadding)
-        if (from < segment.start) {
-          const restored = new Float32Array(segment.start - from + speech.length)
-          restored.set(samples.subarray(from, segment.start))
-          restored.set(speech, segment.start - from)
-          speech = restored
-        }
+      const from = Math.max(previousEnd + 1, segment.start - onsetPadding)
+      if (from < segment.start) {
+        const restored = new Float32Array(segment.start - from + speech.length)
+        restored.set(samples.subarray(from, segment.start))
+        restored.set(speech, segment.start - from)
+        speech = restored
       }
+      previousEnd = segment.start + segment.samples.length
       const stream = recognizer.createStream()
       stream.acceptWaveform({ sampleRate: 16000, samples: speech })
       recognizer.decode(stream)
@@ -110,6 +112,31 @@ function transcribe(audio, language) {
   }
 }
 
+const MAX_CORRECT_BODY_BYTES = 512 * 1024
+
+/**
+ * Route one /correct request through the local readability corrector.
+ * @param {Buffer} body - untrusted JSON: { text, glossary? }.
+ */
+async function correctTranscript(body) {
+  if (body.length > MAX_CORRECT_BODY_BYTES) throw new InputError('Слишком длинный текст для правки')
+  if (!corrector || corrector.enabled === false) throw new InputError('Правка текста отключена: модель правщика не установлена')
+  let parsed
+  try { parsed = JSON.parse(body.toString('utf8')) } catch { throw new InputError('Ожидается JSON с полем text') }
+  const text = typeof parsed?.text === 'string' ? parsed.text : ''
+  if (text.trim() === '') throw new InputError('Пустой текст для правки')
+  const glossary = Array.isArray(parsed.glossary) ? parsed.glossary.map(String) : []
+  return await polish({
+    text, glossary,
+    modelPath: String(corrector.model ?? ''),
+    fallbackDir: corrector.fallbackDir ? String(corrector.fallbackDir) : undefined,
+    threads: Number(corrector.threads ?? 0),
+    contextSize: Number(corrector.contextSize ?? 4096),
+    timeoutMs: Number(corrector.timeoutMs ?? 120_000),
+    idleMs: Number(corrector.idleMs ?? 600_000),
+  })
+}
+
 const expected = Buffer.from(`Bearer ${token}`)
 const server = createServer((request, response) => {
   const reply = (status, value) => {
@@ -122,7 +149,7 @@ const server = createServer((request, response) => {
     return
   }
   const url = new URL(request.url, 'http://localhost')
-  if (request.method !== 'POST' || url.pathname !== '/transcribe') {
+  if (request.method !== 'POST' || (url.pathname !== '/transcribe' && url.pathname !== '/correct')) {
     request.resume()
     reply(404, { error: 'Unknown endpoint' })
     return
@@ -137,7 +164,9 @@ const server = createServer((request, response) => {
     try {
       const chunks = []
       for await (const chunk of request) chunks.push(chunk)
-      reply(200, transcribe(Buffer.concat(chunks), url.searchParams.get('language') ?? 'ru'))
+      const body = Buffer.concat(chunks)
+      if (url.pathname === '/correct') { reply(200, await correctTranscript(body)); return }
+      reply(200, transcribe(body, url.searchParams.get('language') ?? 'ru'))
     } catch (error) {
       reply(error instanceof InputError ? 400 : 500, {
         error: error instanceof Error ? error.message : String(error),
