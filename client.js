@@ -49,6 +49,11 @@ window.__ModuleLoader__.load({
       noise: 'Подавление шума',
       finalCheck: 'Перепроверяю фрагмент…',
       polishing: 'Правка текста…',
+      was: 'Распознано (до правки):',
+      now: 'Стало (после правки):',
+      noChange: 'Правка ничего не изменила:',
+      editFailed: 'Правка не выполнена — модель недоступна:',
+      done: 'Распознано:',
       microphone: 'Микрофон',
       microphoneDefault: 'Системный по умолчанию',
       pause: 'Пауза, мс',
@@ -90,6 +95,8 @@ window.__ModuleLoader__.load({
       'overflow:hidden;text-overflow:ellipsis}',
       '.gvText{font-size:var(--dsh-content-font-size,14px);line-height:calc(24px + var(--dsh-content-font-delta,0px));',
       'color:var(--dsw-alias-label-primary);max-height:120px;overflow:auto;white-space:pre-wrap;word-break:break-word}',
+      '.gvText.gvRaw{color:var(--dsw-alias-label-tertiary);max-height:80px}',
+      '.gvSub{font-size:11px;line-height:14px;margin-top:8px;color:var(--dsw-alias-label-tertiary)}',
       '.gvError{font-size:12px;line-height:17px;color:var(--dsw-alias-state-error-primary);overflow-wrap:anywhere}',
       '.gvSettings{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding-top:2px;font-size:12px;',
       'line-height:16px;color:var(--dsw-alias-label-secondary)}',
@@ -426,6 +433,7 @@ window.__ModuleLoader__.load({
         }
         if (whole === '') return;
         let final = whole;
+        let polished = false;
         if (this.prefs.get().polish === true) {
           this.onStatus('polishing');
           try {
@@ -435,10 +443,18 @@ window.__ModuleLoader__.load({
               body: JSON.stringify({ text: whole }),
             });
             const value = await response.json().catch(() => ({}));
-            if (response.ok && value && typeof value.text === 'string' && value.text.trim() !== '') final = value.text.trim();
+            if (response.ok && value && typeof value.text === 'string' && value.text.trim() !== '') {
+              final = value.text.trim();
+              polished = true;
+            }
+            // Full before/after in the console for anyone verifying the edit.
+            console.info('[gigaam-voice] polish:',
+              value && value.inferenceSeconds != null ? value.inferenceSeconds + 's' : 'unavailable',
+              '\n— до правки:', whole,
+              '\n— после правки:', final);
           } catch { /* fall back to the whole-pass text */ }
         }
-        if (final !== this.inserted) this.onFinal?.(final);
+        this.onFinal?.(final, whole, final !== this.inserted, polished);
       }
 
       release() {
@@ -570,7 +586,15 @@ window.__ModuleLoader__.load({
       const [error, setError] = React.useState('');
       const [showSettings, setShowSettings] = React.useState(false);
       const [devices, setDevices] = React.useState([]);
+      const [live, setLive] = React.useState('');
+      const [result, setResult] = React.useState(undefined);
       const dictation = React.useRef(undefined);
+      const liveBox = React.useRef(null);
+      // Subtitles stay scrolled to the newest phrase.
+      React.useEffect(() => {
+        const element = liveBox.current;
+        if (element) element.scrollTop = element.scrollHeight;
+      }, [live]);
 
       /** Audio inputs are only named after a grant, so this runs post-permission. */
       const refreshDevices = async () => {
@@ -606,10 +630,12 @@ window.__ModuleLoader__.load({
       const start = async () => {
         if (dictation.current) return;
         setError(''); setPhase('starting'); setStatus('starting');
+        setLive(''); setResult(undefined);
         const active = new Dictation(
           transcribe, prefs,
           (phrase) => {
-            // The draft is the single destination: the card shows status only.
+            // Subtitles grow in the card and every phrase lands in the draft.
+            setLive((previous) => (previous === '' ? phrase : previous + ' ' + phrase));
             insert(phrase);
           },
           (value) => {
@@ -622,9 +648,17 @@ window.__ModuleLoader__.load({
               setError(RU.failed.replace('{message}', value.slice(6)));
             }
           },
-          (finalText) => {
-            // The polished whole-pass text replaces the live draft.
-            if (!inputActions || typeof inputActions.setDraft !== 'function') return;
+          (finalText, rawText, changed, polishedFlag) => {
+            // The card shows what recognition heard and what the model made of it.
+            const attempted = prefs.get().polish === true;
+            setResult({
+              raw: String(rawText || ''),
+              final: String(finalText || ''),
+              polished: polishedFlag === true,
+              attempted,
+            });
+            // The corrected whole-pass text replaces the live draft.
+            if (!changed || !inputActions || typeof inputActions.setDraft !== 'function') return;
             try { inputActions.setDraft(finalText); } catch (failure) {
               console.warn('[gigaam-voice] setDraft failed:', failure);
             }
@@ -686,6 +720,21 @@ window.__ModuleLoader__.load({
             : status === 'listening' ? RU.listening
               : status === 'starting' ? RU.starting
                 : RU.idle;
+
+      // Final-pass report: what recognition heard vs what the corrector made of it.
+      const resultBlock = !result ? null
+        : result.attempted && result.polished && result.raw !== result.final
+          ? [
+            h('div', { key: 'wasLabel', className: 'gvSub' }, RU.was),
+            h('div', { key: 'wasText', className: 'gvText gvRaw' }, result.raw),
+            h('div', { key: 'nowLabel', className: 'gvSub' }, RU.now),
+            h('div', { key: 'nowText', className: 'gvText' }, result.final),
+          ]
+          : [
+            h('div', { key: 'label', className: 'gvSub' },
+              result.attempted && result.polished ? RU.noChange : (result.attempted ? RU.editFailed : RU.done)),
+            h('div', { key: 'text', className: 'gvText' }, result.final),
+          ];
 
       const hotkeyFields = [
         ['hotkeyStart', RU.hotkeyStart],
@@ -821,7 +870,10 @@ window.__ModuleLoader__.load({
                 type: 'button', className: 'gvIcon', title: RU.collapse,
                 onClick: () => { prefs.set({ collapsed: true }); },
               }, chevron(false))),
-            error === '' && !showSettings && !recording && h('div', { className: 'gvStatus' }, RU.hint),
+            live !== '' && !result ? h('div', { className: 'gvText', ref: liveBox }, live) : null,
+            resultBlock,
+            error === '' && !showSettings && !recording && live === '' && !result
+              && h('div', { className: 'gvStatus' }, RU.hint),
             error !== '' && h('div', { className: 'gvError' }, error),
             settingsBlock)));
     }
@@ -868,7 +920,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(NS, { ru: RU, en: RU }), 'gigaam-voice: dictionaries');
         const prefs = createPrefsStore();
         const transcribe = createTranscriber(ctx);
-        console.info('[gigaam-voice] card ready (v1.1.0)');
+        console.info('[gigaam-voice] card ready (v1.1.1)');
 
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
           name: 'conversation.input.dock', id: 'gigaam-voice', order: 10, locale: NS,
