@@ -438,6 +438,7 @@ window.__ModuleLoader__.load({
         let final = whole;
         let polished = false;
         let seconds = 0;
+        let reason = '';
         if (this.prefs.get().polish === true) {
           this.onStatus('polishing');
           try {
@@ -451,15 +452,21 @@ window.__ModuleLoader__.load({
               final = value.text.trim();
               polished = true;
               seconds = Number(value.inferenceSeconds) || 0;
+            } else {
+              reason = String((value && value.error) || 'HTTP ' + response.status);
+              console.warn('[gigaam-voice] polish failed:', response.status, reason);
             }
             // Full before/after in the console for anyone verifying the edit.
             console.info('[gigaam-voice] polish:',
               value && value.inferenceSeconds != null ? value.inferenceSeconds + 's' : 'unavailable',
               '\n— до правки:', whole,
               '\n— после правки:', final);
-          } catch { /* fall back to the whole-pass text */ }
+          } catch (failure) {
+            reason = failure && failure.message ? failure.message : String(failure);
+            console.warn('[gigaam-voice] polish failed:', reason);
+          }
         }
-        this.onFinal?.(final, whole, final !== this.inserted, polished, seconds);
+        this.onFinal?.(final, whole, final !== this.inserted, polished, seconds, reason);
       }
 
       /** Stop the media pipeline without invalidating the session: after this
@@ -602,6 +609,9 @@ window.__ModuleLoader__.load({
       const [result, setResult] = React.useState(undefined);
       const dictation = React.useRef(undefined);
       const liveBox = React.useRef(null);
+      // Where this session's dictation sits in the draft: the final pass
+      // replaces exactly this range, never the whole draft.
+      const session = React.useRef({ start: undefined, end: undefined });
       // Subtitles stay scrolled to the newest phrase.
       React.useEffect(() => {
         const element = liveBox.current;
@@ -625,6 +635,11 @@ window.__ModuleLoader__.load({
           // phrase already left the separator behind.
           const ok = inputActions.insertText(phrase + ' ', span);
           if (ok === false) setError(RU.noInsert);
+          else if (typeof inputActions.captureInsertion === 'function') {
+            // Remember where this session's dictation ends: the final pass
+            // replaces exactly this range, never the whole draft.
+            session.current.end = inputActions.captureInsertion();
+          }
         } catch (failure) {
           console.warn('[gigaam-voice] insertText failed:', failure);
           setError(RU.noInsert);
@@ -643,6 +658,9 @@ window.__ModuleLoader__.load({
         if (dictation.current) return;
         setError(''); setPhase('starting'); setStatus('starting');
         setLive(''); setResult(undefined);
+        const startSpan = inputActions && typeof inputActions.captureInsertion === 'function'
+          ? inputActions.captureInsertion() : undefined;
+        session.current = { start: startSpan, end: undefined };
         const active = new Dictation(
           transcribe, prefs,
           (phrase) => {
@@ -661,7 +679,7 @@ window.__ModuleLoader__.load({
               setError(RU.failed.replace('{message}', value.slice(6)));
             }
           },
-          (finalText, rawText, changed, polishedFlag, seconds) => {
+          (finalText, rawText, changed, polishedFlag, seconds, reason) => {
             // The card shows what recognition heard and what the model made of it.
             const attempted = prefs.get().polish === true;
             setResult({
@@ -670,12 +688,34 @@ window.__ModuleLoader__.load({
               polished: polishedFlag === true,
               attempted,
               seconds: Number(seconds) || 0,
+              reason: String(reason || ''),
             });
-            // The corrected whole-pass text replaces the live draft.
-            if (!changed || !inputActions || typeof inputActions.setDraft !== 'function') return;
-            try { inputActions.setDraft(finalText); } catch (failure) {
-              console.warn('[gigaam-voice] setDraft failed:', failure);
+            // The polished text replaces exactly this session's dictation —
+            // anything else in the draft (earlier sessions, manual typing)
+            // stays untouched.
+            if (!changed) return;
+            const range = session.current;
+            const capture = inputActions && typeof inputActions.captureInsertion === 'function'
+              ? inputActions.captureInsertion() : undefined;
+            let done = false;
+            if (range.start && range.end && capture && typeof inputActions.insertText === 'function') {
+              try {
+                done = inputActions.insertText(finalText + ' ', {
+                  start: range.start.start, end: range.end.end, draftRev: capture.draftRev,
+                }) === true;
+              } catch (failure) {
+                console.warn('[gigaam-voice] span replacement failed:', failure);
+              }
             }
+            if (done) return;
+            // Started from an empty draft: the whole draft is ours anyway.
+            if ((!range.start || range.start.start === 0) && inputActions
+              && typeof inputActions.setDraft === 'function') {
+              try { inputActions.setDraft(finalText); done = true; } catch (failure) {
+                console.warn('[gigaam-voice] setDraft failed:', failure);
+              }
+            }
+            if (!done) console.warn('[gigaam-voice] итог правки не вставлен — черновик оставлен как был');
           },
         );
         dictation.current = active;
@@ -741,7 +781,9 @@ window.__ModuleLoader__.load({
           : (result.attempted ? RU.polishFailed : RU.polishOff);
       const resultBlock = !result ? null : [
         h('div', { key: 'title', className: 'gvResult' },
-          title + (result.seconds > 0 ? ' · ' + result.seconds.toFixed(1).replace('.', ',') + ' с' : '')),
+          title
+          + (result.seconds > 0 ? ' · ' + result.seconds.toFixed(1).replace('.', ',') + ' с' : '')
+          + (result.reason ? ' — ' + (result.reason.length > 90 ? result.reason.slice(0, 87) + '…' : result.reason) : '')),
         ...(result.polished && result.raw !== result.final ? [
           h('div', { key: 'wasLabel', className: 'gvSub' }, RU.was),
           h('div', { key: 'wasText', className: 'gvText gvRaw' }, result.raw),
@@ -936,7 +978,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(NS, { ru: RU, en: RU }), 'gigaam-voice: dictionaries');
         const prefs = createPrefsStore();
         const transcribe = createTranscriber(ctx);
-        console.info('[gigaam-voice] card ready (v1.1.4)');
+        console.info('[gigaam-voice] card ready (v1.1.5)');
 
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
           name: 'conversation.input.dock', id: 'gigaam-voice', order: 10, locale: NS,

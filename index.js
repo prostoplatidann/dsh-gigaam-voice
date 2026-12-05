@@ -48,7 +48,7 @@ const DEFAULTS = {
   correctorEnabled: true,
   correctorThreads: 0,
   correctorContextSize: 4096,
-  correctorTimeoutMs: 120_000,
+  correctorTimeoutMs: 240_000,
   correctorIdleMs: 600_000,
 }
 
