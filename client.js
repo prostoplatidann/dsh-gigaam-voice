@@ -35,7 +35,7 @@ window.__ModuleLoader__.load({
       transcribing: 'Распознаю…',
       stop: 'Готово',
       start: 'Диктовать',
-      hint: 'Черновик наполняется по фразам; после остановки фрагмент перепроверяется целиком и заменяется.',
+      hint: 'Верхняя рамка показывает последнюю распознанную фразу; весь текст копится в черновике. После «Готово» фрагмент перепроверяется целиком и правится мини-моделью — здесь появится «до правки» и «после».',
       noMic: 'Микрофон недоступен в этом окне',
       noInsert: 'Поле ввода недоступно — текст остаётся здесь',
       failed: 'Ошибка: {message}',
@@ -634,8 +634,9 @@ window.__ModuleLoader__.load({
         const active = new Dictation(
           transcribe, prefs,
           (phrase) => {
-            // Subtitles grow in the card and every phrase lands in the draft.
-            setLive((previous) => (previous === '' ? phrase : previous + ' ' + phrase));
+            // The card subtitles only the newest recognized phrase; the draft
+            // below keeps the whole accumulating text.
+            setLive(phrase);
             insert(phrase);
           },
           (value) => {
@@ -920,7 +921,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(NS, { ru: RU, en: RU }), 'gigaam-voice: dictionaries');
         const prefs = createPrefsStore();
         const transcribe = createTranscriber(ctx);
-        console.info('[gigaam-voice] card ready (v1.1.1)');
+        console.info('[gigaam-voice] card ready (v1.1.2)');
 
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
           name: 'conversation.input.dock', id: 'gigaam-voice', order: 10, locale: NS,
