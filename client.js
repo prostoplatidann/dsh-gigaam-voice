@@ -51,9 +51,11 @@ window.__ModuleLoader__.load({
       polishing: 'Правка текста…',
       was: 'Распознано (до правки):',
       now: 'Стало (после правки):',
-      noChange: 'Правка ничего не изменила:',
-      editFailed: 'Правка не выполнена — модель недоступна:',
-      done: 'Распознано:',
+      polishDone: 'Правка мини-моделью: исправлено',
+      polishSame: 'Правка мини-моделью: изменений нет',
+      polishFailed: 'Правка мини-моделью: не выполнена',
+      polishOff: 'Правка мини-моделью: выключена',
+      polishingBody: 'Правлю текст мини-моделью…',
       microphone: 'Микрофон',
       microphoneDefault: 'Системный по умолчанию',
       pause: 'Пауза, мс',
@@ -97,6 +99,7 @@ window.__ModuleLoader__.load({
       'color:var(--dsw-alias-label-primary);max-height:120px;overflow:auto;white-space:pre-wrap;word-break:break-word}',
       '.gvText.gvRaw{color:var(--dsw-alias-label-tertiary);max-height:80px}',
       '.gvSub{font-size:11px;line-height:14px;margin-top:8px;color:var(--dsw-alias-label-tertiary)}',
+      '.gvResult{font-size:12px;line-height:16px;margin-top:8px;color:var(--dsw-alias-label-secondary)}',
       '.gvError{font-size:12px;line-height:17px;color:var(--dsw-alias-state-error-primary);overflow-wrap:anywhere}',
       '.gvSettings{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding-top:2px;font-size:12px;',
       'line-height:16px;color:var(--dsw-alias-label-secondary)}',
@@ -434,6 +437,7 @@ window.__ModuleLoader__.load({
         if (whole === '') return;
         let final = whole;
         let polished = false;
+        let seconds = 0;
         if (this.prefs.get().polish === true) {
           this.onStatus('polishing');
           try {
@@ -446,6 +450,7 @@ window.__ModuleLoader__.load({
             if (response.ok && value && typeof value.text === 'string' && value.text.trim() !== '') {
               final = value.text.trim();
               polished = true;
+              seconds = Number(value.inferenceSeconds) || 0;
             }
             // Full before/after in the console for anyone verifying the edit.
             console.info('[gigaam-voice] polish:',
@@ -454,7 +459,7 @@ window.__ModuleLoader__.load({
               '\n— после правки:', final);
           } catch { /* fall back to the whole-pass text */ }
         }
-        this.onFinal?.(final, whole, final !== this.inserted, polished);
+        this.onFinal?.(final, whole, final !== this.inserted, polished, seconds);
       }
 
       release() {
@@ -649,7 +654,7 @@ window.__ModuleLoader__.load({
               setError(RU.failed.replace('{message}', value.slice(6)));
             }
           },
-          (finalText, rawText, changed, polishedFlag) => {
+          (finalText, rawText, changed, polishedFlag, seconds) => {
             // The card shows what recognition heard and what the model made of it.
             const attempted = prefs.get().polish === true;
             setResult({
@@ -657,6 +662,7 @@ window.__ModuleLoader__.load({
               final: String(finalText || ''),
               polished: polishedFlag === true,
               attempted,
+              seconds: Number(seconds) || 0,
             });
             // The corrected whole-pass text replaces the live draft.
             if (!changed || !inputActions || typeof inputActions.setDraft !== 'function') return;
@@ -723,19 +729,19 @@ window.__ModuleLoader__.load({
                 : RU.idle;
 
       // Final-pass report: what recognition heard vs what the corrector made of it.
-      const resultBlock = !result ? null
-        : result.attempted && result.polished && result.raw !== result.final
-          ? [
-            h('div', { key: 'wasLabel', className: 'gvSub' }, RU.was),
-            h('div', { key: 'wasText', className: 'gvText gvRaw' }, result.raw),
-            h('div', { key: 'nowLabel', className: 'gvSub' }, RU.now),
-            h('div', { key: 'nowText', className: 'gvText' }, result.final),
-          ]
-          : [
-            h('div', { key: 'label', className: 'gvSub' },
-              result.attempted && result.polished ? RU.noChange : (result.attempted ? RU.editFailed : RU.done)),
-            h('div', { key: 'text', className: 'gvText' }, result.final),
-          ];
+      const title = !result ? ''
+        : result.polished ? (result.raw !== result.final ? RU.polishDone : RU.polishSame)
+          : (result.attempted ? RU.polishFailed : RU.polishOff);
+      const resultBlock = !result ? null : [
+        h('div', { key: 'title', className: 'gvResult' },
+          title + (result.seconds > 0 ? ' · ' + result.seconds.toFixed(1).replace('.', ',') + ' с' : '')),
+        ...(result.polished && result.raw !== result.final ? [
+          h('div', { key: 'wasLabel', className: 'gvSub' }, RU.was),
+          h('div', { key: 'wasText', className: 'gvText gvRaw' }, result.raw),
+          h('div', { key: 'nowLabel', className: 'gvSub' }, RU.now),
+        ] : []),
+        h('div', { key: 'nowText', className: 'gvText' }, result.final),
+      ];
 
       const hotkeyFields = [
         ['hotkeyStart', RU.hotkeyStart],
@@ -872,6 +878,8 @@ window.__ModuleLoader__.load({
                 onClick: () => { prefs.set({ collapsed: true }); },
               }, chevron(false))),
             live !== '' && !result ? h('div', { className: 'gvText', ref: liveBox }, live) : null,
+            status === 'polishing' && !result && live === ''
+              && h('div', { className: 'gvResult' }, RU.polishingBody),
             resultBlock,
             error === '' && !showSettings && !recording && live === '' && !result
               && h('div', { className: 'gvStatus' }, RU.hint),
@@ -921,7 +929,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(NS, { ru: RU, en: RU }), 'gigaam-voice: dictionaries');
         const prefs = createPrefsStore();
         const transcribe = createTranscriber(ctx);
-        console.info('[gigaam-voice] card ready (v1.1.2)');
+        console.info('[gigaam-voice] card ready (v1.1.3)');
 
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
           name: 'conversation.input.dock', id: 'gigaam-voice', order: 10, locale: NS,
