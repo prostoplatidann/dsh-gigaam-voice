@@ -394,7 +394,7 @@ window.__ModuleLoader__.load({
           this.pending += 1;
           this.queue = this.queue.then(() => this.transcribeChunks(phrase.chunks, phrase.mime)).catch(() => undefined);
         }
-        this.release();
+        this.teardownMedia();
         await this.queue;
         try { await this.finishPass(); } catch (error) {
           this.onStatus('error:' + (error && error.message ? error.message : String(error)));
@@ -462,6 +462,17 @@ window.__ModuleLoader__.load({
         this.onFinal?.(final, whole, final !== this.inserted, polished, seconds);
       }
 
+      /** Stop the media pipeline without invalidating the session: after this
+       * the pending transcriptions and the final pass still run. */
+      teardownMedia() {
+        if (this.stream) this.stream.getTracks().forEach((track) => { track.stop(); });
+        this.stream = undefined;
+        this.analyser = undefined;
+        if (this.context && this.context.state !== 'closed') void this.context.close();
+        this.context = undefined;
+      }
+
+      /** Full teardown: used when the card unmounts mid-session. */
       release() {
         this.aborted = true;
         clearInterval(this.timer);
@@ -469,11 +480,7 @@ window.__ModuleLoader__.load({
         const phrase = this.phrase;
         this.phrase = undefined;
         try { if (phrase && phrase.recorder.state === 'recording') phrase.recorder.stop(); } catch { /* stopped */ }
-        if (this.stream) this.stream.getTracks().forEach((track) => { track.stop(); });
-        this.stream = undefined;
-        this.analyser = undefined;
-        if (this.context && this.context.state !== 'closed') void this.context.close();
-        this.context = undefined;
+        this.teardownMedia();
       }
     }
 
@@ -853,7 +860,7 @@ window.__ModuleLoader__.load({
                   onMouseDown: (event) => { event.preventDefault(); },
                   onClick: () => { void start(); },
                 }, h(MicrophoneIcon), RU.start),
-                h('span', { className: 'gvStatus gvGrow' }, RU.idle),
+                h('span', { className: 'gvStatus gvGrow' }, result ? title : RU.idle),
                 h('button', {
                   type: 'button', className: 'gvIcon', title: RU.expand,
                   onClick: () => { prefs.set({ collapsed: false }); },
@@ -929,7 +936,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(NS, { ru: RU, en: RU }), 'gigaam-voice: dictionaries');
         const prefs = createPrefsStore();
         const transcribe = createTranscriber(ctx);
-        console.info('[gigaam-voice] card ready (v1.1.3)');
+        console.info('[gigaam-voice] card ready (v1.1.4)');
 
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
           name: 'conversation.input.dock', id: 'gigaam-voice', order: 10, locale: NS,
