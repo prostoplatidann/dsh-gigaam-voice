@@ -49,8 +49,9 @@ window.__ModuleLoader__.load({
       noise: 'Подавление шума',
       finalCheck: 'Перепроверяю фрагмент…',
       polishing: 'Правка текста…',
-      was: 'Распознано (до правки):',
+      was: 'Было в черновике:',
       now: 'Стало (после правки):',
+      recheckNote: 'текст улучшила перепроверка целиком',
       polishDone: 'Правка мини-моделью: исправлено',
       polishSame: 'Правка мини-моделью: изменений нет',
       polishFailed: 'Правка мини-моделью: не выполнена',
@@ -471,7 +472,15 @@ window.__ModuleLoader__.load({
             '\n— до правки:', whole,
             '\n— после правки:', final);
         }
-        this.onFinal?.(final, whole, final !== this.inserted, polished, seconds, reason);
+        this.onFinal?.({
+          final,
+          whole,
+          draft: this.inserted,
+          changed: final !== this.inserted,
+          polished,
+          seconds,
+          reason,
+        });
       }
 
       /** Stop the media pipeline without invalidating the session: after this
@@ -698,21 +707,25 @@ window.__ModuleLoader__.load({
               setError(RU.failed.replace('{message}', value.slice(6)));
             }
           },
-          (finalText, rawText, changed, polishedFlag, seconds, reason) => {
-            // The card shows what recognition heard and what the model made of it.
+          (report) => {
+            // The card shows what the model did AND what changed in the draft.
             const attempted = prefs.get().polish === true;
-            setResult({
-              raw: String(rawText || ''),
-              final: String(finalText || ''),
-              polished: polishedFlag === true,
+            const full = {
+              ...report,
+              final: String(report.final || ''),
+              draft: String(report.draft || ''),
+              whole: String(report.whole || ''),
+              polished: report.polished === true,
               attempted,
-              seconds: Number(seconds) || 0,
-              reason: String(reason || ''),
-            });
+              seconds: Number(report.seconds) || 0,
+              reason: String(report.reason || ''),
+            };
+            setResult(full);
             // The polished text replaces exactly this session's dictation —
             // anything else in the draft (earlier sessions, manual typing)
             // stays untouched.
-            if (!changed) return;
+            if (!full.changed) return;
+            const finalText = full.final;
             const capture = inputActions && typeof inputActions.captureInsertion === 'function'
               ? inputActions.captureInsertion() : undefined;
             let done = false;
@@ -816,18 +829,21 @@ window.__ModuleLoader__.load({
               : status === 'starting' ? RU.starting
                 : RU.idle;
 
-      // Final-pass report: what recognition heard vs what the corrector made of it.
+      // Final-pass report: the verdict is about the model's own edit (whole-clip
+      // text vs polished); the body shows the observable draft change.
       const title = !result ? ''
-        : result.polished ? (result.raw !== result.final ? RU.polishDone : RU.polishSame)
+        : result.polished ? (result.whole !== result.final ? RU.polishDone : RU.polishSame)
           : (result.attempted ? RU.polishFailed : RU.polishOff);
       const resultBlock = !result ? null : [
         h('div', { key: 'title', className: 'gvResult' },
           title
+          + (result.polished && result.whole === result.final && result.changed
+            ? ' · ' + RU.recheckNote : '')
           + (result.seconds > 0 ? ' · ' + result.seconds.toFixed(1).replace('.', ',') + ' с' : '')
           + (result.reason ? ' — ' + (result.reason.length > 90 ? result.reason.slice(0, 87) + '…' : result.reason) : '')),
-        ...(result.polished && result.raw !== result.final ? [
+        ...(result.changed && result.draft !== result.final ? [
           h('div', { key: 'wasLabel', className: 'gvSub' }, RU.was),
-          h('div', { key: 'wasText', className: 'gvText gvRaw' }, result.raw),
+          h('div', { key: 'wasText', className: 'gvText gvRaw' }, result.draft),
           h('div', { key: 'nowLabel', className: 'gvSub' }, RU.now),
         ] : []),
         h('div', { key: 'nowText', className: 'gvText' }, result.final),
@@ -1019,7 +1035,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(NS, { ru: RU, en: RU }), 'gigaam-voice: dictionaries');
         const prefs = createPrefsStore();
         const transcribe = createTranscriber(ctx);
-        console.info('[gigaam-voice] card ready (v1.1.6)');
+        console.info('[gigaam-voice] card ready (v1.1.7)');
 
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
           name: 'conversation.input.dock', id: 'gigaam-voice', order: 10, locale: NS,
