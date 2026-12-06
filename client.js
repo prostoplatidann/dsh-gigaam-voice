@@ -441,30 +441,35 @@ window.__ModuleLoader__.load({
         let reason = '';
         if (this.prefs.get().polish === true) {
           this.onStatus('polishing');
-          try {
-            const response = await fetch('/api/gigaam/correct', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json', 'x-gigaam-client': '1' },
-              body: JSON.stringify({ text: whole }),
-            });
-            const value = await response.json().catch(() => ({}));
-            if (response.ok && value && typeof value.text === 'string' && value.text.trim() !== '') {
-              final = value.text.trim();
-              polished = true;
-              seconds = Number(value.inferenceSeconds) || 0;
-            } else {
-              reason = String((value && value.error) || 'HTTP ' + response.status);
-              console.warn('[gigaam-voice] polish failed:', response.status, reason);
+          // Two attempts: the first can catch the corrector mid-reload after
+          // an idle unload.
+          for (let attempt = 0; attempt < 2 && !polished; attempt += 1) {
+            if (attempt > 0) await new Promise((resolve) => { setTimeout(resolve, 2000); });
+            try {
+              const response = await fetch('/api/gigaam/correct', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', 'x-gigaam-client': '1' },
+                body: JSON.stringify({ text: whole }),
+              });
+              const value = await response.json().catch(() => ({}));
+              if (response.ok && value && typeof value.text === 'string' && value.text.trim() !== '') {
+                final = value.text.trim();
+                polished = true;
+                seconds = Number(value.inferenceSeconds) || 0;
+              } else {
+                reason = String((value && value.error) || 'HTTP ' + response.status);
+                console.warn('[gigaam-voice] polish failed:', response.status, reason);
+              }
+            } catch (failure) {
+              reason = failure && failure.message ? failure.message : String(failure);
+              console.warn('[gigaam-voice] polish failed:', reason);
             }
-            // Full before/after in the console for anyone verifying the edit.
-            console.info('[gigaam-voice] polish:',
-              value && value.inferenceSeconds != null ? value.inferenceSeconds + 's' : 'unavailable',
-              '\n— до правки:', whole,
-              '\n— после правки:', final);
-          } catch (failure) {
-            reason = failure && failure.message ? failure.message : String(failure);
-            console.warn('[gigaam-voice] polish failed:', reason);
           }
+          // Full before/after in the console for anyone verifying the edit.
+          console.info('[gigaam-voice] polish:',
+            polished ? seconds + 's' : 'failed: ' + reason,
+            '\n— до правки:', whole,
+            '\n— после правки:', final);
         }
         this.onFinal?.(final, whole, final !== this.inserted, polished, seconds, reason);
       }
@@ -612,6 +617,9 @@ window.__ModuleLoader__.load({
       // Where this session's dictation sits in the draft: the final pass
       // replaces exactly this range, never the whole draft.
       const session = React.useRef({ start: undefined, end: undefined });
+      // Exact text this session inserted into the draft, for string-based
+      // replacement of the final pass.
+      const sessionText = React.useRef('');
       // Subtitles stay scrolled to the newest phrase.
       React.useEffect(() => {
         const element = liveBox.current;
@@ -646,6 +654,15 @@ window.__ModuleLoader__.load({
         }
       };
 
+      /** Live draft text straight from the conversation editor, if readable. */
+      const draftText = () => {
+        try {
+          const shell = props.conversation?.input?.shell?.(props.sessionId);
+          const detect = shell?.projection?.detectText;
+          return typeof detect === 'string' ? detect : undefined;
+        } catch { return undefined; }
+      };
+
       const stop = async () => {
         const active = dictation.current;
         dictation.current = undefined;
@@ -661,12 +678,14 @@ window.__ModuleLoader__.load({
         const startSpan = inputActions && typeof inputActions.captureInsertion === 'function'
           ? inputActions.captureInsertion() : undefined;
         session.current = { start: startSpan, end: undefined };
+        sessionText.current = '';
         const active = new Dictation(
           transcribe, prefs,
           (phrase) => {
             // The card subtitles only the newest recognized phrase; the draft
             // below keeps the whole accumulating text.
             setLive(phrase);
+            sessionText.current += (sessionText.current === '' ? '' : ' ') + phrase;
             insert(phrase);
           },
           (value) => {
@@ -694,11 +713,33 @@ window.__ModuleLoader__.load({
             // anything else in the draft (earlier sessions, manual typing)
             // stays untouched.
             if (!changed) return;
-            const range = session.current;
             const capture = inputActions && typeof inputActions.captureInsertion === 'function'
               ? inputActions.captureInsertion() : undefined;
             let done = false;
-            if (range.start && range.end && capture && typeof inputActions.insertText === 'function') {
+            // Primary: find this session's exact text at the end of the live
+            // draft and replace precisely that range — boundary characters
+            // of the surrounding text survive.
+            const detect = draftText();
+            const ours = sessionText.current;
+            if (typeof detect === 'string' && ours !== '' && capture
+              && typeof inputActions.insertText === 'function') {
+              const trimmed = detect.trimEnd();
+              if (trimmed.endsWith(ours)) {
+                try {
+                  done = inputActions.insertText(finalText + ' ', {
+                    start: trimmed.length - ours.length,
+                    end: detect.length,
+                    draftRev: capture.draftRev,
+                  }) === true;
+                } catch (failure) {
+                  console.warn('[gigaam-voice] span replacement failed:', failure);
+                }
+              }
+            }
+            // Fallback: the span recorded at capture time.
+            const range = session.current;
+            if (!done && range.start && range.end && capture
+              && typeof inputActions.insertText === 'function') {
               try {
                 done = inputActions.insertText(finalText + ' ', {
                   start: range.start.start, end: range.end.end, draftRev: capture.draftRev,
@@ -971,18 +1012,27 @@ window.__ModuleLoader__.load({
       };
     }
 
-    const inject = ['slots', 'locale', 'remote', 'remote.speech'];
+    const inject = ['slots', 'locale', 'remote', 'remote.speech', 'sessions'];
 
     function apply(ctx) {
       try {
         ctx.effect(() => ctx.locale.register(NS, { ru: RU, en: RU }), 'gigaam-voice: dictionaries');
         const prefs = createPrefsStore();
         const transcribe = createTranscriber(ctx);
-        console.info('[gigaam-voice] card ready (v1.1.5)');
+        console.info('[gigaam-voice] card ready (v1.1.6)');
 
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
           name: 'conversation.input.dock', id: 'gigaam-voice', order: 10, locale: NS,
-          inject: () => ({ prefs, transcribe }),
+          inject: (sessionId) => {
+            // The session-scoped conversation service gives the card read
+            // access to the live draft text.
+            let conversation;
+            try {
+              const actx = ctx.sessions?.scope?.(sessionId);
+              conversation = actx?.get?.('conversation');
+            } catch { /* conversation service unavailable */ }
+            return { prefs, transcribe, conversation, sessionId };
+          },
         }, DictationCard));
 
         ctx.effect(() => {
